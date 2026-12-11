@@ -10,7 +10,7 @@ name: crucible-agent
 #
 # Create a worker pool first in the Crucible UI (Worker Pools → New pool)
 # to obtain a pool token. Full setup guide:
-#   https://github.com/ponack/crucible-iap/blob/main/docs/operator-guide.md#external-worker-agents
+#   https://github.com/Forged-in-Feathers-Technology/crucible-iap/blob/main/docs/operator-guide.md#external-worker-agents
 
 services:
   crucible-agent:

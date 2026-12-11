@@ -57,7 +57,7 @@ A subdomain like `crucible.example.com` is the typical setup. Set `CRUCIBLE_BASE
 ### 1. Clone and configure
 
 ```bash
-git clone https://github.com/ponack/crucible-iap.git
+git clone https://github.com/Forged-in-Feathers-Technology/crucible-iap.git
 cd crucible-iap
 cp .env.example .env
 ```
@@ -524,7 +524,7 @@ Instance admins carry the `iadm: true` claim in their access JWT. The admin pane
 
 ## Compliance packs
 
-Compliance packs are curated sets of OPA policies that enforce common regulatory controls. They are distributed as part of the Crucible binary (seeded on install) and optionally kept in sync with the [ponack/crucible-policies](https://github.com/ponack/crucible-policies) repository.
+Compliance packs are curated sets of OPA policies that enforce common regulatory controls. They are distributed as part of the Crucible binary (seeded on install) and optionally kept in sync with the [Forged-in-Feathers-Technology/crucible-policies](https://github.com/Forged-in-Feathers-Technology/crucible-policies) repository.
 
 ### Available packs
 
@@ -545,7 +545,7 @@ All policies in a pack are evaluated on every plan for that stack, alongside any
 
 ### Keeping packs up to date
 
-Installed packs sync periodically from `ponack/crucible-policies`. The last sync timestamp and SHA are shown on the Compliance packs page. Trigger a manual sync with the **Sync now** button. If sync fails (e.g. the upstream repo is unreachable), the previously installed policy versions continue to run.
+Installed packs sync periodically from `Forged-in-Feathers-Technology/crucible-policies`. The last sync timestamp and SHA are shown on the Compliance packs page. Trigger a manual sync with the **Sync now** button. If sync fails (e.g. the upstream repo is unreachable), the previously installed policy versions continue to run.
 
 ---
 
@@ -687,7 +687,7 @@ fixes. Crucible's application code is unaffected either way — the API talks pl
 `minio-go`, so any S3-compatible server works. Operators who would rather not run a frozen image
 can point `MINIO_ENDPOINT` at their own S3-compatible storage (AWS S3, Garage, RustFS, SeaweedFS,
 Ceph RGW) and remove the `minio` service entirely. Tracking a durable default in
-[issue #387](https://github.com/ponack/crucible-iap/issues/387).
+[issue #387](https://github.com/Forged-in-Feathers-Technology/crucible-iap/issues/387).
 
 ### Full restore procedure
 

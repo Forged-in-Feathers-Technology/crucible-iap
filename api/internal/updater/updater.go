@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	releaseURL     = "https://api.github.com/repos/ponack/crucible-iap/releases/latest"
+	releaseURL     = "https://api.github.com/repos/Forged-in-Feathers-Technology/crucible-iap/releases/latest"
 	checkInterval  = 6 * time.Hour
 	requestTimeout = 10 * time.Second
 )
@@ -120,7 +120,7 @@ func (c *Checker) check() {
 		slog.Warn("updater: new version available",
 			"current", c.current,
 			"latest", latest,
-			"release_url", "https://github.com/ponack/crucible-iap/releases/latest",
+			"release_url", "https://github.com/Forged-in-Feathers-Technology/crucible-iap/releases/latest",
 		)
 	} else {
 		slog.Info("updater: running latest version", "version", c.current)

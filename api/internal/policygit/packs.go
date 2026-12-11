@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	packRepoURL = "https://github.com/ponack/crucible-policies"
+	packRepoURL = "https://github.com/Forged-in-Feathers-Technology/crucible-policies"
 	packVersion = "1.0.0"
 )
 
@@ -50,7 +50,7 @@ var (
 type packSeed struct {
 	Name string
 	Type policy.Type
-	Path string // relative path matching the file in ponack/crucible-policies
+	Path string // relative path matching the file in Forged-in-Feathers-Technology/crucible-policies
 	Body string
 }
 
@@ -58,7 +58,7 @@ type packDef struct {
 	Slug        string
 	Name        string
 	Description string
-	RepoPath    string // subdirectory in ponack/crucible-policies
+	RepoPath    string // subdirectory in Forged-in-Feathers-Technology/crucible-policies
 	Seeds       []packSeed
 }
 

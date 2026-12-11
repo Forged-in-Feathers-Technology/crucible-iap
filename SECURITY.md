@@ -6,7 +6,7 @@ Please **do not** open public GitHub issues for security vulnerabilities.
 
 Report vulnerabilities privately via one of these channels:
 
-- **GitHub:** Security → [Report a vulnerability](https://github.com/ponack/crucible-iap/security/advisories/new) (preferred)
+- **GitHub:** Security → [Report a vulnerability](https://github.com/Forged-in-Feathers-Technology/crucible-iap/security/advisories/new) (preferred)
 - **Email:** Contact the maintainer directly (see GitHub profile)
 
 Include as much detail as possible: steps to reproduce, affected versions, potential impact, and any mitigations you are aware of. You will receive an acknowledgement within 72 hours.

@@ -14,7 +14,7 @@ Requirements: Go 1.23+, Node.js 22+, pnpm, Docker Engine 24+
 
 ```bash
 # Clone
-git clone https://github.com/ponack/crucible-iap.git
+git clone https://github.com/Forged-in-Feathers-Technology/crucible-iap.git
 cd crucible-iap
 
 # Start dependencies (PostgreSQL + MinIO)

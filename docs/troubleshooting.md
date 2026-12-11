@@ -199,4 +199,4 @@ It only appears on failed runs when `ANTHROPIC_API_KEY` is set in `.env`. Set th
 
 - Check [`operator-guide.md#troubleshooting`](operator-guide.md#troubleshooting) for deployment-side issues.
 - Browse the audit log — every state change is recorded with who/what/when.
-- File an issue at [github.com/ponack/crucible-iap/issues](https://github.com/ponack/crucible-iap/issues) with: the run ID, the redacted log, what you expected to happen, and what actually happened.
+- File an issue at [github.com/Forged-in-Feathers-Technology/crucible-iap/issues](https://github.com/Forged-in-Feathers-Technology/crucible-iap/issues) with: the run ID, the redacted log, what you expected to happen, and what actually happened.

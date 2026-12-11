@@ -26,7 +26,7 @@ Verify:
 crucible --version
 ```
 
-Pre-built binaries for common platforms are on the roadmap — for now build from source. Go 1.25+ required.
+Pre-built binaries for common platforms are on the roadmap — for now build from source. Go 1.26+ required.
 
 ---
 

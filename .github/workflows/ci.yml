@@ -42,7 +42,7 @@ jobs:
 
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c  # v6
         with:
-          go-version: "1.25"
+          go-version: "1.26"
           cache: false
 
       - name: Tidy
@@ -146,15 +146,15 @@ jobs:
 
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c  # v6
         with:
-          go-version: "1.25"
+          go-version: "1.26"
           cache: false
 
       - name: Install linters
         run: |
           go install github.com/fzipp/gocyclo/cmd/gocyclo@latest
           go install github.com/client9/misspell/cmd/misspell@latest
-          # Pinned: v0.8.x requires Go >= 1.26; CI runs Go 1.25 (GOTOOLCHAIN=local)
-          go install honnef.co/go/tools/cmd/staticcheck@v0.7.0
+          # Pinned: v0.8.x requires Go >= 1.26, which CI now runs.
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
           go install github.com/gordonklaus/ineffassign@latest
 
       - name: gofmt

@@ -294,7 +294,7 @@ Policy types: `post_plan` (most common), `pre_plan`, `pre_apply`, `trigger` (dow
 
 ## Development
 
-Requirements: Go 1.25+, Node.js 22+, pnpm, Docker
+Requirements: Go 1.26+, Node.js 22+, pnpm, Docker
 
 ```bash
 # Start dependencies (PostgreSQL + MinIO only)

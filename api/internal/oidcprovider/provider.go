@@ -16,7 +16,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"math/big"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -112,9 +111,12 @@ func (p *Provider) Issuer() string { return p.issuer }
 
 // JWKS returns the JSON Web Key Set for the current signing key.
 func (p *Provider) JWKS() (json.RawMessage, error) {
-	pub := p.privateKey.PublicKey
-	x := base64.RawURLEncoding.EncodeToString(pub.X.Bytes())
-	y := base64.RawURLEncoding.EncodeToString(pub.Y.Bytes())
+	xb, yb, err := ecCoordinates(&p.privateKey.PublicKey)
+	if err != nil {
+		return nil, err
+	}
+	x := base64.RawURLEncoding.EncodeToString(xb)
+	y := base64.RawURLEncoding.EncodeToString(yb)
 
 	key := map[string]any{
 		"kty": "EC",
@@ -130,26 +132,33 @@ func (p *Provider) JWKS() (json.RawMessage, error) {
 
 // keyThumbprint computes the RFC 7638 SHA-256 thumbprint for an EC public key.
 func keyThumbprint(key *ecdsa.PrivateKey) (string, error) {
-	pub := key.PublicKey
+	xb, yb, err := ecCoordinates(&key.PublicKey)
+	if err != nil {
+		return "", err
+	}
 	// Members must be in lexicographic order: crv, kty, x, y
 	thumbprintJSON := fmt.Sprintf(
 		`{"crv":"P-256","kty":"EC","x":"%s","y":"%s"}`,
-		base64.RawURLEncoding.EncodeToString(zeroPad(pub.X, 32)),
-		base64.RawURLEncoding.EncodeToString(zeroPad(pub.Y, 32)),
+		base64.RawURLEncoding.EncodeToString(xb),
+		base64.RawURLEncoding.EncodeToString(yb),
 	)
 	h := sha256.Sum256([]byte(thumbprintJSON))
 	return base64.RawURLEncoding.EncodeToString(h[:]), nil
 }
 
-// zeroPad ensures an EC coordinate big.Int is exactly n bytes (big-endian).
-func zeroPad(n *big.Int, size int) []byte {
-	b := n.Bytes()
-	if len(b) >= size {
-		return b
+// ecCoordinates returns the fixed-width (32 byte, big-endian) X and Y of a P-256
+// public key. It reads them from the uncompressed point encoding (0x04 || X || Y)
+// because the PublicKey.X/Y fields are deprecated as of Go 1.26.
+func ecCoordinates(pub *ecdsa.PublicKey) (x, y []byte, err error) {
+	raw, err := pub.Bytes()
+	if err != nil {
+		return nil, nil, fmt.Errorf("encode EC public key: %w", err)
 	}
-	padded := make([]byte, size)
-	copy(padded[size-len(b):], b)
-	return padded
+	const size = 32
+	if len(raw) != 1+2*size || raw[0] != 0x04 {
+		return nil, nil, fmt.Errorf("unexpected EC public key encoding (%d bytes)", len(raw))
+	}
+	return raw[1 : 1+size], raw[1+size:], nil
 }
 
 func parseECPrivateKeyPEM(pemBytes []byte) (*ecdsa.PrivateKey, error) {

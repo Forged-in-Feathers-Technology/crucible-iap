@@ -239,7 +239,7 @@
 		<div>
 			<h1 class="text-xl font-semibold text-white">Dashboard</h1>
 			{#if health?.update_available}
-				<a href="https://github.com/ponack/crucible-iap/releases/latest" target="_blank" rel="noopener"
+				<a href="https://github.com/Forged-in-Feathers-Technology/crucible-iap/releases/latest" target="_blank" rel="noopener"
 					class="text-xs text-yellow-400 hover:text-yellow-300 transition-colors">
 					{health.latest_version} available →
 				</a>
@@ -272,7 +272,7 @@
 				style="background: var(--accent); color: #0f1a18;">
 				Create your first stack →
 			</a>
-			<a href="https://github.com/ponack/crucible-iap/blob/main/docs/quickstart.md" target="_blank" rel="noopener"
+			<a href="https://github.com/Forged-in-Feathers-Technology/crucible-iap/blob/main/docs/quickstart.md" target="_blank" rel="noopener"
 				class="inline-block border border-zinc-700 hover:border-zinc-500 text-zinc-300 hover:text-white text-sm px-5 py-2.5 rounded-lg transition-colors">
 				Read the quickstart
 			</a>

@@ -143,7 +143,7 @@
 			<button
 				onclick={() => {
 					form.name = 'crucible-starter-policies';
-					form.repo_url = 'https://github.com/ponack/crucible-policies.git';
+					form.repo_url = 'https://github.com/Forged-in-Feathers-Technology/crucible-policies.git';
 					form.branch = 'main';
 					form.path = '.';
 					creating = true;

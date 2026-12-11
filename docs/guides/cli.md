@@ -14,7 +14,7 @@ Crucible ships with a command-line client for triggering runs, checking status, 
 The CLI source lives at [`api/cmd/crucible/`](../../api/cmd/crucible) in this repository. Build it yourself:
 
 ```bash
-git clone https://github.com/ponack/crucible-iap.git
+git clone https://github.com/Forged-in-Feathers-Technology/crucible-iap.git
 cd crucible-iap/api
 go build -o crucible ./cmd/crucible
 sudo mv crucible /usr/local/bin/

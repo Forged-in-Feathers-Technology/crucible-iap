@@ -27,7 +27,7 @@ You **do not** need a DNS domain for the quickstart — it runs on `https://loca
 ## Step 1 — Deploy Crucible
 
 ```bash
-git clone https://github.com/ponack/crucible-iap.git
+git clone https://github.com/Forged-in-Feathers-Technology/crucible-iap.git
 cd crucible-iap
 cp .env.example .env
 ```
@@ -79,7 +79,7 @@ The UI is at **`https://localhost`**. Open it, accept the self-signed certificat
 
 ### Option A — Use the template (recommended)
 
-Go to [github.com/ponack/crucible-quickstart](https://github.com/ponack/crucible-quickstart) and click **Use this template → Create a new repository**. Name it anything you like. The template ships the two files below already — skip ahead to Step 3.
+Go to [github.com/Forged-in-Feathers-Technology/crucible-quickstart](https://github.com/Forged-in-Feathers-Technology/crucible-quickstart) and click **Use this template → Create a new repository**. Name it anything you like. The template ships the two files below already — skip ahead to Step 3.
 
 ### Option B — Write the files yourself
 

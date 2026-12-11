@@ -264,7 +264,7 @@
 					<span class="font-mono">{health.latest_version}</span> is available.
 				</p>
 			</div>
-			<a href="https://github.com/ponack/crucible-iap/releases/latest"
+			<a href="https://github.com/Forged-in-Feathers-Technology/crucible-iap/releases/latest"
 				target="_blank" rel="noopener"
 				class="shrink-0 text-xs bg-yellow-700 hover:bg-yellow-600 text-yellow-100 px-3 py-1.5 rounded-lg transition-colors">
 				View release
@@ -740,7 +740,7 @@
 								<p class="text-xs text-zinc-600 mt-0.5">Pre-release build — tag a version to get update checks.</p>
 							{:else if health.update_available}
 								<p class="text-xs text-yellow-400 mt-0.5">
-									<a href="https://github.com/ponack/crucible-iap/releases/latest" target="_blank" rel="noopener" class="hover:underline">
+									<a href="https://github.com/Forged-in-Feathers-Technology/crucible-iap/releases/latest" target="_blank" rel="noopener" class="hover:underline">
 										{health.latest_version} available ↗
 									</a>
 								</p>

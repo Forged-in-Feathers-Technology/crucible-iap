@@ -53,7 +53,7 @@ Quick reference for terms used throughout Crucible IAP and its tool ecosystem. I
 
 **Policy hooks:** `pre_plan`, `post_plan`, `pre_apply`, `trigger`, `login`, `approval`, `validation`. Each hook runs at a different stage and receives different input data. See [`policies.md`](policies.md).
 
-**Compliance pack** — A pre-built set of OPA policies for a regulatory framework (SOC 2, CIS AWS, HIPAA, PCI-DSS). Installed with one click from `ponack/crucible-policies` and attachable to any stack.
+**Compliance pack** — A pre-built set of OPA policies for a regulatory framework (SOC 2, CIS AWS, HIPAA, PCI-DSS). Installed with one click from `Forged-in-Feathers-Technology/crucible-policies` and attachable to any stack.
 
 **Continuous validation** — Periodic policy evaluation against the *live state* of a stack, on a schedule. Detects drift from your compliance baseline without waiting for the next push.
 

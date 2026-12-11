@@ -501,7 +501,7 @@ gcloud compute ssh $WORKER_VM --zone=$ZONE -- \
 ### Test a run
 
 1. Open `https://crucible.example.com` in a browser and complete initial setup
-2. Create a stack pointing to a simple OpenTofu repo (e.g. the [crucible-quickstart](https://github.com/ponack/crucible-quickstart) template)
+2. Create a stack pointing to a simple OpenTofu repo (e.g. the [crucible-quickstart](https://github.com/Forged-in-Feathers-Technology/crucible-quickstart) template)
 3. Trigger a plan — the worker picks up the job, spawns a runner container, and streams logs back to the UI
 4. Confirm the run completes and logs appear in the **Runs** view
 

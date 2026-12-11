@@ -180,7 +180,7 @@ Shipped in v0.8.6.
 
 **Bulk approve** — "Approve all (N)" button in the dashboard Action Required zone header when two or more runs are pending approval; confirms all in parallel with a single click and shows a toast on completion.
 
-**Starter policies repo** — [`ponack/crucible-policies`](https://github.com/ponack/crucible-policies) is a public GitHub repo of 8 ready-made OPA policies across `post_plan/`, `approval/`, `trigger/`, and `pre_apply/` directories. The Policy Git Sources page shows a quick-connect banner that pre-fills the form; the Policies empty state links there.
+**Starter policies repo** — [`Forged-in-Feathers-Technology/crucible-policies`](https://github.com/Forged-in-Feathers-Technology/crucible-policies) is a public GitHub repo of 8 ready-made OPA policies across `post_plan/`, `approval/`, `trigger/`, and `pre_apply/` directories. The Policy Git Sources page shows a quick-connect banner that pre-fills the form; the Policies empty state links there.
 
 ---
 

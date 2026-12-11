@@ -83,7 +83,7 @@ jobs:
     steps:
       - name: Install Crucible CLI
         run: |
-          curl -sSLO https://github.com/ponack/crucible-iap/releases/latest/download/crucible-linux-amd64
+          curl -sSLO https://github.com/Forged-in-Feathers-Technology/crucible-iap/releases/latest/download/crucible-linux-amd64
           chmod +x crucible-linux-amd64
           sudo mv crucible-linux-amd64 /usr/local/bin/crucible
 

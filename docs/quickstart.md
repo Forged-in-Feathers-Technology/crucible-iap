@@ -16,7 +16,7 @@ When you're ready to manage real infrastructure, see the tool guides:
 
 ## Prerequisites
 
-- Docker Engine 24+ and Docker Compose v2.20+
+- Docker Engine 24+ (29.8.2 or later recommended, which fixes the daemon security advisories) and Docker Compose v2.20+
 - Git
 - A GitHub, GitLab, or Gitea account (for webhook auto-triggering — or use manual runs, which need no webhook at all)
 

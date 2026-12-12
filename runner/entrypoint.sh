@@ -162,6 +162,27 @@ report_infracost() {
 # and uploads any newly-downloaded providers after init.
 
 PROVIDER_CACHE_DIR="/workspace/.provider-cache"
+# A cache key must be a plain relative path: slash-separated segments that all
+# match this class. Identical to cacheSegRE in api/internal/storage/storage.go
+# (runner/tests/provider_cache_guard_test.sh keeps them equal). Assigned
+# unconditionally so a stack env var named CACHE_SEG_RE cannot replace it.
+CACHE_SEG_RE='^[A-Za-z0-9._+:@~-]+$'
+
+# cache_key_ok <key>: succeeds only for a key the API would also accept.
+# Never trust a key from the list response: it becomes a path in this container.
+cache_key_ok() {
+    local LC_ALL=C
+    local rest="$1" seg
+    (( ${#rest} >= 1 && ${#rest} <= 1024 )) || return 1
+    [[ "${rest}" == /* ]] && return 1
+    while :; do
+        seg="${rest%%/*}"
+        [[ -n "${seg}" && "${seg}" != "." && "${seg}" != ".." && "${seg}" =~ ${CACHE_SEG_RE} ]] || return 1
+        [[ "${rest}" == */* ]] || break
+        rest="${rest#*/}"
+    done
+    return 0
+}
 # Keys fetched during restore are reused by save to avoid a second round-trip.
 _PROVIDER_CACHE_KEYS=""
 
@@ -180,6 +201,10 @@ restore_provider_cache() {
     local count=0
     while IFS= read -r key; do
         [[ -z "$key" ]] && continue
+        if ! cache_key_ok "$key"; then
+            log "warn: skipping a provider cache key that is not a plain relative path"
+            continue
+        fi
         local dest="${PROVIDER_CACHE_DIR}/${key}"
         if [[ ! -f "$dest" ]]; then
             mkdir -p "$(dirname "$dest")"
@@ -206,6 +231,10 @@ save_provider_cache() {
     local count=0
     while IFS= read -r file; do
         local key="${file#"${PROVIDER_CACHE_DIR}"/}"
+        if ! cache_key_ok "$key"; then
+            log "warn: not caching a provider file whose path is not a plain relative key"
+            continue
+        fi
         if ! grep -qxF "$key" <<< "${_PROVIDER_CACHE_KEYS}"; then
             local http_code
             http_code=$(curl -s -o /dev/null -w "%{http_code}" -X PUT \

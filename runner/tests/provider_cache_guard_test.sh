@@ -120,7 +120,9 @@ export CRUCIBLE_API_URL="http://127.0.0.1:${port}" CRUCIBLE_JOB_TOKEN=tok
 PROVIDER_CACHE_DIR="${work}/ws/.provider-cache"
 mkdir -p "${work}/ws"
 
-out="$(restore_provider_cache 2>&1)" || { echo "FAIL restore exited non-zero: ${out}"; failures=$((failures + 1)); }
+# Not in a command substitution: restore leaves its key list in a variable that save reuses.
+restore_provider_cache >"${work}/restore.out" 2>&1 || { echo "FAIL restore exited non-zero"; failures=$((failures + 1)); }
+out="$(cat "${work}/restore.out")"
 if [[ "$(cat "${PROVIDER_CACHE_DIR}/${GOOD}" 2>/dev/null)" == "good-provider-bytes" ]]; then
     echo "ok   restore wrote the good key"
 else

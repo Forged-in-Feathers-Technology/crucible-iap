@@ -4,31 +4,45 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ponack/crucible-iap/internal/notify"
 	"github.com/ponack/crucible-iap/internal/policy"
 	"github.com/ponack/crucible-iap/internal/queue"
+	"github.com/ponack/crucible-iap/internal/statebackend"
 	"github.com/ponack/crucible-iap/internal/storage"
+	"github.com/ponack/crucible-iap/internal/vault"
 	"github.com/riverqueue/river"
 )
+
+// errNoState means the stack has no state at all (a first run): there is
+// nothing to validate, which is "unknown", not "state_missing".
+var errNoState = errors.New("no state to validate")
+
+// stateReader is the guarded read path for state objects.
+type stateReader interface {
+	Read(ctx context.Context, stackID string) ([]byte, error)
+}
 
 // ValidationWorker evaluates validation-type policies against the current
 // Terraform state for a stack and stores the result.
 type ValidationWorker struct {
 	river.WorkerDefaults[queue.ValidationArgs]
 	pool     *pgxpool.Pool
-	storage  *storage.Client
+	reader   stateReader
 	engine   *policy.Engine
 	notifier *notify.Notifier
 	baseURL  string
 }
 
-func NewValidationWorker(pool *pgxpool.Pool, s *storage.Client, e *policy.Engine, n *notify.Notifier, baseURL string) *ValidationWorker {
-	return &ValidationWorker{pool: pool, storage: s, engine: e, notifier: n, baseURL: baseURL}
+// NewValidationWorker reads state through statebackend.Reader, so stacks with
+// an external S3/GCS/Azure backend are validated against that backend and a
+// missing state object is never read as empty state.
+func NewValidationWorker(pool *pgxpool.Pool, s *storage.Client, v *vault.Vault, e *policy.Engine, n *notify.Notifier, baseURL string) *ValidationWorker {
+	return &ValidationWorker{pool: pool, reader: statebackend.NewReader(pool, s, v), engine: e, notifier: n, baseURL: baseURL}
 }
 
 type validationDetail struct {
@@ -60,11 +74,12 @@ func (w *ValidationWorker) Work(ctx context.Context, job *river.Job[queue.Valida
 		return w.markValidated(ctx, stackID, "unknown", 0, 0, nil)
 	}
 
-	// Read current state from MinIO.
+	// Read current state through the guard (any backend).
 	stateInput, err := w.fetchStateInput(ctx, stackID)
 	if err != nil {
-		log.Warn("validation: no state available", "stack_id", stackID, "err", err)
-		return w.markValidated(ctx, stackID, "unknown", 0, 0, nil)
+		status := stateStatusForError(err)
+		log.Warn("validation: no state available", "stack_id", stackID, "status", status, "err", err)
+		return w.markValidated(ctx, stackID, status, 0, 0, nil)
 	}
 
 	input := map[string]any{"state": stateInput}
@@ -120,16 +135,23 @@ func (w *ValidationWorker) loadValidationPolicyIDs(ctx context.Context, stackID,
 	return ids, nil
 }
 
-func (w *ValidationWorker) fetchStateInput(ctx context.Context, stackID string) (map[string]any, error) {
-	obj, err := w.storage.GetState(ctx, stackID)
-	if err != nil {
-		return nil, err
+// stateStatusForError maps a state read failure to the validation status:
+// state_missing for a stack whose state object is gone while it has recorded
+// history (D-05), unknown for everything else.
+func stateStatusForError(err error) string {
+	if errors.Is(err, statebackend.ErrStateMissing) {
+		return "state_missing"
 	}
-	defer obj.Close()
+	return "unknown"
+}
 
-	data, err := io.ReadAll(obj)
+func (w *ValidationWorker) fetchStateInput(ctx context.Context, stackID string) (map[string]any, error) {
+	data, err := w.reader.Read(ctx, stackID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read state: %w", err)
+	}
+	if data == nil {
+		return nil, errNoState
 	}
 
 	var state map[string]any

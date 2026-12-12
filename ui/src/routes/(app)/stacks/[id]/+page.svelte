@@ -2047,9 +2047,9 @@
 		<div class="flex items-center justify-between">
 			<h2 class="text-sm font-medium text-zinc-400 uppercase tracking-wide">Continuous Validation</h2>
 			<div class="flex items-center gap-3">
-				<span class="flex items-center gap-1.5 text-xs {vs === 'pass' ? 'text-green-400' : vs === 'warn' ? 'text-yellow-400' : vs === 'fail' ? 'text-red-400' : 'text-zinc-500'}">
-					<span class="h-2 w-2 rounded-full {vs === 'pass' ? 'bg-green-400' : vs === 'warn' ? 'bg-yellow-400' : vs === 'fail' ? 'bg-red-400' : 'bg-zinc-600'}"></span>
-					{vs}
+				<span class="flex items-center gap-1.5 text-xs {vs === 'pass' ? 'text-green-400' : vs === 'warn' ? 'text-yellow-400' : vs === 'fail' || vs === 'state_missing' ? 'text-red-400' : 'text-zinc-500'}">
+					<span class="h-2 w-2 rounded-full {vs === 'pass' ? 'bg-green-400' : vs === 'warn' ? 'bg-yellow-400' : vs === 'fail' || vs === 'state_missing' ? 'bg-red-400' : 'bg-zinc-600'}"></span>
+					{vs === 'state_missing' ? 'State missing' : vs}
 					{#if stack.last_validated_at}
 						<span class="text-zinc-600 ml-1">· {fmtDate(stack.last_validated_at)}</span>
 					{/if}

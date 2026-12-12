@@ -87,11 +87,12 @@
 		unknown:   { dot: 'bg-zinc-600',   label: 'text-zinc-600',   title: 'No data' }
 	};
 
-	const validationBadge: Record<string, { dot: string; title: string }> = {
+	const validationBadge: Record<string, { dot: string; title: string; label?: string }> = {
 		pass:    { dot: 'bg-green-400',  title: 'Validation passing' },
 		warn:    { dot: 'bg-yellow-400', title: 'Validation warnings' },
 		fail:    { dot: 'bg-red-400',    title: 'Validation failing' },
-		unknown: { dot: 'bg-zinc-600',   title: 'Validation not run' }
+		unknown: { dot: 'bg-zinc-600',   title: 'Validation not run' },
+		state_missing: { dot: 'bg-red-500', title: 'State missing: restore the state file', label: 'State missing' }
 	};
 
 	const toolBadge: Record<string, string> = {
@@ -350,7 +351,7 @@
 								{#if vb}
 									<span class="flex items-center gap-1.5" title="{vb.title}">
 										<span class="h-2 w-2 rounded-full flex-shrink-0 {vb.dot}"></span>
-										<span class="text-xs text-zinc-400">{stack.validation_status}</span>
+										<span class="text-xs {stack.validation_status === 'state_missing' ? 'text-red-400' : 'text-zinc-400'}">{vb.label ?? stack.validation_status}</span>
 									</span>
 								{:else}
 									<span class="text-zinc-600 text-xs">—</span>

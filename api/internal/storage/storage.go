@@ -5,11 +5,14 @@ package storage
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"regexp"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	"github.com/ponack/crucible-iap/internal/config"
@@ -185,19 +188,65 @@ func (c *Client) DeleteModule(ctx context.Context, key string) error {
 
 // ── Provider cache ────────────────────────────────────────────────────────────
 
-// ListProviderCache returns the relative provider keys stored in the cache,
+// Provider cache objects live under provider-cache/<orgID>/<rel>. Flat legacy
+// keys (provider-cache/<rel>, written before orgs were separated) are never
+// read, listed, copied or deleted: any org could have written them (D-12).
+const providerCachePrefix = "provider-cache/"
+
+var (
+	// ErrInvalidCacheKey is returned for an org ID or relative key that fails the key rules.
+	ErrInvalidCacheKey = errors.New("invalid provider cache key")
+	// ErrCacheMiss is returned when the requested cache object does not exist.
+	ErrCacheMiss = errors.New("provider cache miss")
+)
+
+// cacheSegRE is the class every key segment must match. runner/entrypoint.sh
+// carries the identical pattern as CACHE_SEG_RE; a runner test keeps them equal.
+var cacheSegRE = regexp.MustCompile(`^[A-Za-z0-9._+:@~-]+$`)
+
+const maxCacheKeyLen = 1024
+
+// ProviderCacheKey builds the object key for an org's cache entry and rejects
+// anything that could leave the org prefix or is not a plain relative path.
+func ProviderCacheKey(orgID, rel string) (string, error) {
+	if len(orgID) != 36 {
+		return "", ErrInvalidCacheKey
+	}
+	if _, err := uuid.Parse(orgID); err != nil {
+		return "", ErrInvalidCacheKey
+	}
+	if rel == "" || len(rel) > maxCacheKeyLen || strings.HasPrefix(rel, "/") {
+		return "", ErrInvalidCacheKey
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == "" || seg == "." || seg == ".." || !cacheSegRE.MatchString(seg) {
+			return "", ErrInvalidCacheKey
+		}
+	}
+	return providerCachePrefix + strings.ToLower(orgID) + "/" + rel, nil
+}
+
+// ListProviderCache returns the relative provider keys stored for one org,
 // optionally filtered by platform (e.g. "linux_amd64"). An empty platform
-// returns all keys.
-func (c *Client) ListProviderCache(ctx context.Context, platform string) ([]string, error) {
+// returns all of the org's keys.
+func (c *Client) ListProviderCache(ctx context.Context, orgID, platform string) ([]string, error) {
+	prefix, err := ProviderCacheKey(orgID, "x")
+	if err != nil {
+		return nil, err
+	}
+	prefix = strings.TrimSuffix(prefix, "x")
 	var keys []string
 	for obj := range c.mc.ListObjects(ctx, c.bucketArtifacts, minio.ListObjectsOptions{
-		Prefix:    "provider-cache/",
+		Prefix:    prefix,
 		Recursive: true,
 	}) {
 		if obj.Err != nil {
 			return nil, obj.Err
 		}
-		rel := obj.Key[len("provider-cache/"):]
+		rel := strings.TrimPrefix(obj.Key, prefix)
+		if _, err := ProviderCacheKey(orgID, rel); err != nil {
+			continue
+		}
 		if platform == "" || strings.Contains(rel, "/"+platform+"/") {
 			keys = append(keys, rel)
 		}
@@ -205,16 +254,30 @@ func (c *Client) ListProviderCache(ctx context.Context, platform string) ([]stri
 	return keys, nil
 }
 
-// GetProviderCache streams a cached provider binary. The returned object must
-// be closed by the caller.
-func (c *Client) GetProviderCache(ctx context.Context, key string) (*minio.Object, error) {
-	return c.mc.GetObject(ctx, c.bucketArtifacts, providerCacheKey(key), minio.GetObjectOptions{})
+// GetProviderCache streams one cached provider binary of an org. The returned
+// reader must be closed by the caller. A missing object is ErrCacheMiss.
+func (c *Client) GetProviderCache(ctx context.Context, orgID, rel string) (io.ReadCloser, error) {
+	key, err := ProviderCacheKey(orgID, rel)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := c.mc.StatObject(ctx, c.bucketArtifacts, key, minio.StatObjectOptions{}); err != nil {
+		if minio.ToErrorResponse(err).Code == "NoSuchKey" {
+			return nil, ErrCacheMiss
+		}
+		return nil, err
+	}
+	return c.mc.GetObject(ctx, c.bucketArtifacts, key, minio.GetObjectOptions{})
 }
 
-// PutProviderCache stores a provider binary. size may be -1 if unknown
-// (MinIO will use multipart upload automatically).
-func (c *Client) PutProviderCache(ctx context.Context, key string, r io.Reader, size int64) error {
-	_, err := c.mc.PutObject(ctx, c.bucketArtifacts, providerCacheKey(key), r, size,
+// PutProviderCache stores a provider binary under the org's prefix. size may
+// be -1 if unknown (MinIO will use multipart upload automatically).
+func (c *Client) PutProviderCache(ctx context.Context, orgID, rel string, r io.Reader, size int64) error {
+	key, err := ProviderCacheKey(orgID, rel)
+	if err != nil {
+		return err
+	}
+	_, err = c.mc.PutObject(ctx, c.bucketArtifacts, key, r, size,
 		minio.PutObjectOptions{ContentType: "application/octet-stream"})
 	return err
 }
@@ -226,7 +289,6 @@ func stateVersionKey(stackID, versionID string) string      { return stackID + "
 func planKey(runID string) string                           { return "plans/" + runID + ".tfplan" }
 func planJSONKey(runID string) string                       { return "plans/" + runID + ".json" }
 func logKey(runID string) string                            { return "logs/" + runID + ".log" }
-func providerCacheKey(relPath string) string                { return "provider-cache/" + relPath }
 
 func ModuleKey(namespace, name, provider, version string) string {
 	return fmt.Sprintf("registry/%s/%s/%s/%s.tar.gz", namespace, name, provider, version)

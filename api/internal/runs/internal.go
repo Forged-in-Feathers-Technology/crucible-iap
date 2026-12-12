@@ -6,13 +6,17 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"path"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/labstack/echo/v4"
 	"github.com/ponack/crucible-iap/internal/audit"
+	"github.com/ponack/crucible-iap/internal/storage"
 )
 
 // ReportStatus lets a runner container update the run's intermediate status.
@@ -230,22 +234,84 @@ func (h *Handler) DownloadPlanInternal(c echo.Context) error {
 	return c.Blob(http.StatusOK, "application/octet-stream", data)
 }
 
-// parseCacheKey extracts and sanitizes the wildcard *key route param.
-func parseCacheKey(c echo.Context) (string, error) {
-	key := strings.TrimPrefix(c.Param("key"), "/")
-	if key == "" || strings.Contains(key, "..") {
+// cacheRel returns the cache key relative to the org prefix from the `*`
+// route wildcard. Echo hands percent-encoded bytes over still encoded, so any
+// `%` is rejected rather than decoded; the full key rules run in storage.
+func cacheRel(c echo.Context) (string, error) {
+	rel := c.Param("*")
+	if strings.Contains(rel, "%") {
 		return "", echo.NewHTTPError(http.StatusBadRequest, "invalid cache key")
 	}
-	return key, nil
+	return rel, nil
 }
 
-// ListProviderCache returns the list of provider keys available in the cache,
-// filtered by the optional ?platform= query parameter (e.g. linux_amd64).
-func (h *Handler) ListProviderCache(c echo.Context) error {
-	platform := c.QueryParam("platform")
-	keys, err := h.storage.ListProviderCache(c.Request().Context(), platform)
+// orgForRunner resolves the org of the calling run. The org comes only from
+// the job token: its stack_id claim, then the stack's org. Nothing in the
+// path, query string or headers is consulted (D-13).
+func (h *Handler) orgForRunner(c echo.Context) (string, error) {
+	stackID, _ := c.Get("stackID").(string)
+	if stackID == "" {
+		return "", echo.NewHTTPError(http.StatusForbidden, "token has no stack")
+	}
+	var orgID string
+	err := h.pool.QueryRow(c.Request().Context(),
+		`SELECT org_id FROM stacks WHERE id = $1`, stackID).Scan(&orgID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", echo.NewHTTPError(http.StatusForbidden, "unknown stack")
+	}
 	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to list provider cache")
+		slog.Error("provider cache: org lookup failed", "stack_id", stackID, "err", err)
+		return "", echo.NewHTTPError(http.StatusInternalServerError, "failed to resolve org")
+	}
+	return orgID, nil
+}
+
+// cacheKeyFor resolves the caller's org and validates the key against it, so a
+// malformed key is rejected before any storage call.
+func (h *Handler) cacheKeyFor(c echo.Context) (orgID, rel string, err error) {
+	if rel, err = cacheRel(c); err != nil {
+		return "", "", err
+	}
+	if orgID, err = h.orgForRunner(c); err != nil {
+		return "", "", err
+	}
+	if _, err = storage.ProviderCacheKey(orgID, rel); err != nil {
+		return "", "", cacheError(err, "invalid cache key")
+	}
+	return orgID, rel, nil
+}
+
+// cacheError maps storage errors to HTTP errors; the cause of a 500 is logged.
+func cacheError(err error, msg string) error {
+	switch {
+	case errors.Is(err, storage.ErrInvalidCacheKey):
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid cache key")
+	case errors.Is(err, storage.ErrCacheMiss):
+		return echo.NewHTTPError(http.StatusNotFound, "provider not in cache")
+	}
+	slog.Error("provider cache: "+msg, "err", err)
+	return echo.NewHTTPError(http.StatusInternalServerError, msg)
+}
+
+// RegisterProviderCacheRoutes registers the provider cache routes on the
+// runner-authenticated internal group. The server and the router tests both
+// use it, so the tests exercise the real routes.
+func (h *Handler) RegisterProviderCacheRoutes(g *echo.Group) {
+	g.GET("/provider-cache", h.ListProviderCache)
+	g.GET("/provider-cache/*", h.GetProviderCache)
+	g.PUT("/provider-cache/*", h.PutProviderCache)
+}
+
+// ListProviderCache returns the calling org's provider keys available in the
+// cache, filtered by the optional ?platform= query parameter (e.g. linux_amd64).
+func (h *Handler) ListProviderCache(c echo.Context) error {
+	orgID, err := h.orgForRunner(c)
+	if err != nil {
+		return err
+	}
+	keys, err := h.cache.ListProviderCache(c.Request().Context(), orgID, c.QueryParam("platform"))
+	if err != nil {
+		return cacheError(err, "failed to list provider cache")
 	}
 	if keys == nil {
 		keys = []string{}
@@ -257,16 +323,16 @@ func (h *Handler) ListProviderCache(c echo.Context) error {
 // The key is the path relative to TF_PLUGIN_CACHE_DIR, e.g.
 // registry.terraform.io/hashicorp/aws/5.0.0/linux_amd64/terraform-provider-aws_v5.0.0_x5
 func (h *Handler) GetProviderCache(c echo.Context) error {
-	key, err := parseCacheKey(c)
+	orgID, rel, err := h.cacheKeyFor(c)
 	if err != nil {
 		return err
 	}
-	obj, err := h.storage.GetProviderCache(c.Request().Context(), key)
+	obj, err := h.cache.GetProviderCache(c.Request().Context(), orgID, rel)
 	if err != nil {
-		return echo.NewHTTPError(http.StatusNotFound, "provider not in cache")
+		return cacheError(err, "failed to read provider cache")
 	}
 	defer obj.Close()
-	filename := path.Base(key)
+	filename := path.Base(rel)
 	c.Response().Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 	return c.Stream(http.StatusOK, "application/octet-stream", obj)
 }
@@ -274,7 +340,7 @@ func (h *Handler) GetProviderCache(c echo.Context) error {
 // PutProviderCache stores a provider binary uploaded by the runner.
 // The runner checks existence before uploading, so duplicates are rare.
 func (h *Handler) PutProviderCache(c echo.Context) error {
-	key, err := parseCacheKey(c)
+	orgID, rel, err := h.cacheKeyFor(c)
 	if err != nil {
 		return err
 	}
@@ -285,8 +351,8 @@ func (h *Handler) PutProviderCache(c echo.Context) error {
 	}
 	// LimitReader guards against chunked uploads where ContentLength is -1.
 	body := io.LimitReader(c.Request().Body, maxSize)
-	if err := h.storage.PutProviderCache(c.Request().Context(), key, body, size); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to store provider binary")
+	if err := h.cache.PutProviderCache(c.Request().Context(), orgID, rel, body, size); err != nil {
+		return cacheError(err, "failed to store provider binary")
 	}
 	return c.NoContent(http.StatusNoContent)
 }

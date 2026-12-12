@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"regexp"
@@ -26,16 +27,29 @@ import (
 	"github.com/ponack/crucible-iap/internal/storage"
 )
 
+// providerCacheStore is the org-scoped provider cache the runner routes use.
+// *storage.Client implements it; the router tests substitute an in-memory fake.
+type providerCacheStore interface {
+	ListProviderCache(ctx context.Context, orgID, platform string) ([]string, error)
+	GetProviderCache(ctx context.Context, orgID, rel string) (io.ReadCloser, error)
+	PutProviderCache(ctx context.Context, orgID, rel string, r io.Reader, size int64) error
+}
+
 type Handler struct {
 	pool     *pgxpool.Pool
 	cfg      *config.Config
 	queue    *queue.Client
 	storage  *storage.Client
+	cache    providerCacheStore
 	notifier *notify.Notifier
 }
 
 func NewHandler(pool *pgxpool.Pool, cfg *config.Config, q *queue.Client, s *storage.Client, n *notify.Notifier) *Handler {
-	return &Handler{pool: pool, cfg: cfg, queue: q, storage: s, notifier: n}
+	h := &Handler{pool: pool, cfg: cfg, queue: q, storage: s, notifier: n}
+	if s != nil { // never store a typed-nil pointer in the interface
+		h.cache = s
+	}
+	return h
 }
 
 // runnerAPIURL returns the URL runner containers should use to reach the

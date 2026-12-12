@@ -626,9 +626,7 @@ func (s *Server) registerAgentRoutes(
 	internal.POST("/runs/:id/cost-resources", runHandler.ReportCostResources)
 	internal.POST("/runs/:id/scan-results", runHandler.ReportScanResults)
 	internal.POST("/runs/:id/policy-results", runHandler.ReportPolicyResults)
-	internal.GET("/provider-cache", runHandler.ListProviderCache)
-	internal.GET("/provider-cache/*key", runHandler.GetProviderCache)
-	internal.PUT("/provider-cache/*key", runHandler.PutProviderCache)
+	runHandler.RegisterProviderCacheRoutes(internal)
 }
 
 func (s *Server) registerAdminRoutes(api *echo.Group, h *admin.Handler, instanceAdmin echo.MiddlewareFunc) {

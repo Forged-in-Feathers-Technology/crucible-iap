@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -28,6 +29,7 @@ type Handler struct {
 	pool    *pgxpool.Pool
 	storage *storage.Client
 	vault   *vault.Vault
+	reader  stateReader
 }
 
 type LockInfo struct {
@@ -41,7 +43,7 @@ type LockInfo struct {
 }
 
 func NewHandler(pool *pgxpool.Pool, s *storage.Client, v *vault.Vault) *Handler {
-	return &Handler{pool: pool, storage: s, vault: v}
+	return &Handler{pool: pool, storage: s, vault: v, reader: statebackend.NewReader(pool, s, v)}
 }
 
 // resolveBackend returns the external backend for a stack, or nil when none is
@@ -54,49 +56,30 @@ func (h *Handler) resolveBackend(ctx context.Context, stackID string) (stateback
 	return b, err
 }
 
-// GET /api/v1/state/:stackID — fetch current state
+// stateReader is the guarded read path for state objects.
+type stateReader interface {
+	Read(ctx context.Context, stackID string) ([]byte, error)
+}
+
+// GET /api/v1/state/:stackID — fetch current state.
+//
+// Missing state for a stack with recorded history answers 409, never 404 or
+// 204: the OpenTofu/Terraform HTTP backend treats both as empty state, and the
+// next apply would recreate or orphan real infrastructure.
 func (h *Handler) Get(c echo.Context) error {
 	stackID := c.Param("stackID")
 	ctx := c.Request().Context()
 
-	if b, err := h.resolveBackend(ctx, stackID); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-	} else if b != nil {
-		rc, err := b.GetState(ctx, stackID)
-		if statebackend.IsNotFound(err) {
-			return c.NoContent(http.StatusNoContent)
-		}
-		if err != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-		}
-		defer rc.Close()
-		c.Response().Header().Set(echo.HeaderContentType, "application/json")
-		_, err = io.Copy(c.Response(), rc)
-		return err
+	data, err := h.reader.Read(ctx, stackID)
+	if errors.Is(err, statebackend.ErrStateMissing) {
+		return echo.NewHTTPError(http.StatusConflict, err.Error())
 	}
-
-	// MinIO fallback.
-	obj, err := h.storage.GetState(ctx, stackID)
 	if err != nil {
-		resp := minio.ToErrorResponse(err)
-		if resp.Code == "NoSuchKey" {
-			return c.NoContent(http.StatusNoContent)
-		}
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		slog.Error("state: read failed", "stack_id", stackID, "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to read state")
 	}
-	defer obj.Close()
-
-	// MinIO GetObject is lazy — the actual HTTP request happens on the first
-	// Read, not on GetObject. Buffer the content so we can detect "NoSuchKey"
-	// (empty state on first run) before committing the response status code.
-	// State files are small (KB–MB), so in-memory buffering is fine.
-	data, err := io.ReadAll(obj)
-	if err != nil {
-		resp := minio.ToErrorResponse(err)
-		if resp.Code == "NoSuchKey" {
-			return c.NoContent(http.StatusNoContent)
-		}
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	if data == nil {
+		return c.NoContent(http.StatusNoContent)
 	}
 	return c.Blob(http.StatusOK, "application/json", data)
 }
@@ -388,20 +371,20 @@ func (h *Handler) ForceUnlock(c echo.Context) error {
 
 // StateVersion is one recorded state snapshot for a stack.
 type StateVersion struct {
-	ID            string     `json:"id"`
-	RunID         *string    `json:"run_id,omitempty"`
-	Serial        int64      `json:"serial"`
-	ResourceCount int        `json:"resource_count"`
-	CreatedAt     time.Time  `json:"created_at"`
+	ID            string    `json:"id"`
+	RunID         *string   `json:"run_id,omitempty"`
+	Serial        int64     `json:"serial"`
+	ResourceCount int       `json:"resource_count"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 // StateDiff is the structured diff between two consecutive state versions.
 type StateDiff struct {
-	FromVersionID *string          `json:"from_version_id"`
-	ToVersionID   string           `json:"to_version_id"`
-	Added         []DiffEntry      `json:"added"`
-	Removed       []DiffEntry      `json:"removed"`
-	Changed       []ChangedEntry   `json:"changed"`
+	FromVersionID *string        `json:"from_version_id"`
+	ToVersionID   string         `json:"to_version_id"`
+	Added         []DiffEntry    `json:"added"`
+	Removed       []DiffEntry    `json:"removed"`
+	Changed       []ChangedEntry `json:"changed"`
 }
 
 // DiffEntry represents a resource that was purely added or removed.

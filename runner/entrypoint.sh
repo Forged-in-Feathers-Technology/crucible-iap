@@ -19,6 +19,20 @@ CRUCIBLE_PROJECT_ROOT="${CRUCIBLE_PROJECT_ROOT:-.}"
 CRUCIBLE_RUN_TYPE="${CRUCIBLE_RUN_TYPE:-tracked}"
 CRUCIBLE_VCS_TOKEN="${CRUCIBLE_VCS_TOKEN:-}"
 
+# ── Pulumi needs its own state backend ───────────────────────────────────────
+# Crucible no longer stores Pulumi state for you and no run holds an object-store
+# credential. A missing backend must stop the run before anything else happens:
+# starting from an empty local stack could recreate or orphan real infrastructure.
+require_pulumi_backend() {
+    local url="${PULUMI_BACKEND_URL:-}"
+    # Whitespace-only counts as unset.
+    if [[ -z "${url//[[:space:]]/}" ]]; then
+        fail "PULUMI_BACKEND_URL is not set: Crucible no longer stores Pulumi state for you. Set PULUMI_BACKEND_URL (and the credentials it needs) as a stack env var; to move existing state see https://github.com/Forged-in-Feathers-Technology/crucible-iap/blob/main/docs/operator-guide.md#move-pulumi-state-out-of-minio"
+    fi
+    return 0
+}
+if [[ "${CRUCIBLE_TOOL}" == "pulumi" ]]; then require_pulumi_backend; fi
+
 API_HEADERS=(
     -H "Authorization: Bearer ${CRUCIBLE_JOB_TOKEN}"
     -H "Content-Type: application/json"
@@ -625,20 +639,7 @@ run_pulumi() {
     export PULUMI_HOME=/workspace/.pulumi
     export PULUMI_SKIP_UPDATE_CHECK=1
 
-    # Configure the DIY S3 backend unless the user has already set PULUMI_BACKEND_URL.
-    if [[ -z "${PULUMI_BACKEND_URL:-}" ]]; then
-        local proto="http"
-        [[ "${CRUCIBLE_MINIO_USE_SSL:-false}" == "true" ]] && proto="https"
-        local ssl_flag="true"
-        [[ "${CRUCIBLE_MINIO_USE_SSL:-false}" == "true" ]] && ssl_flag="false"
-        export AWS_ACCESS_KEY_ID="${CRUCIBLE_MINIO_ACCESS_KEY:?CRUCIBLE_MINIO_ACCESS_KEY is required for the built-in Pulumi backend}"
-        export AWS_SECRET_ACCESS_KEY="${CRUCIBLE_MINIO_SECRET_KEY:?CRUCIBLE_MINIO_SECRET_KEY is required for the built-in Pulumi backend}"
-        export AWS_REGION=us-east-1
-        export PULUMI_BACKEND_URL="s3://${CRUCIBLE_MINIO_BUCKET_STATE}?region=us-east-1&endpoint=${proto}://${CRUCIBLE_MINIO_ENDPOINT}&disableSSL=${ssl_flag}&s3ForcePathStyle=true"
-        log "backend: minio (${proto}://${CRUCIBLE_MINIO_ENDPOINT}/${CRUCIBLE_MINIO_BUCKET_STATE})"
-    else
-        log "backend: ${PULUMI_BACKEND_URL} (from PULUMI_BACKEND_URL stack env var)"
-    fi
+    log "backend: ${PULUMI_BACKEND_URL} (from PULUMI_BACKEND_URL stack env var)"
 
     # Install language plugins and program dependencies (npm install, pip install, etc.)
     log "installing dependencies"

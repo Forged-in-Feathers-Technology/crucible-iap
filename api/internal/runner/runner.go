@@ -42,14 +42,6 @@ type JobSpec struct {
 	CPULimit       string   // Docker CPU limit, e.g. "1.0" — overrides config default if non-empty
 	TimeoutMinutes int      // Job timeout — overrides config default if > 0
 
-	// MinIO backend credentials — injected for Pulumi runs so the runner can
-	// configure the DIY S3 backend without requiring manual stack env vars.
-	MinioEndpoint    string
-	MinioAccessKey   string
-	MinioSecretKey   string
-	MinioBucketState string
-	MinioUseSSL      bool
-
 	// OIDC workload identity federation — if set, an OIDC JWT is injected into
 	// /tmp inside the container and cloud-specific env vars are added.
 	OIDCToken    string // signed JWT issued by oidcprovider
@@ -191,6 +183,31 @@ func logline(w io.Writer, format string, args ...any) {
 	fmt.Fprintf(w, "[crucible] "+format+"\n", args...)
 }
 
+// runEnv builds the container environment for one run. ExtraEnv (decrypted
+// stack env vars) comes after Crucible's own CRUCIBLE_* entries so operators can
+// override tool behaviour without touching the image; OIDC entries come last.
+// It must never carry an object-store credential for any tool (SEC-03).
+func runEnv(spec JobSpec) []string {
+	env := []string{
+		"CRUCIBLE_RUN_ID=" + spec.RunID,
+		"CRUCIBLE_STACK_ID=" + spec.StackID,
+		"CRUCIBLE_API_URL=" + spec.APIURL,
+		"CRUCIBLE_JOB_TOKEN=" + spec.JobToken,
+		"CRUCIBLE_TOOL=" + spec.Tool,
+		"CRUCIBLE_REPO_URL=" + spec.RepoURL,
+		"CRUCIBLE_REPO_BRANCH=" + spec.RepoBranch,
+		"CRUCIBLE_PROJECT_ROOT=" + spec.ProjectRoot,
+		"CRUCIBLE_RUN_TYPE=" + spec.RunType,
+		"CRUCIBLE_VCS_TOKEN=" + spec.VCSToken, // empty string if no integration set
+	}
+	if spec.ToolVersion != "" {
+		env = append(env, "CRUCIBLE_TOOL_VERSION="+spec.ToolVersion)
+	}
+	env = append(env, spec.ExtraEnv...)
+	env = append(env, oidcEnv(spec)...)
+	return env
+}
+
 // Execute spawns an ephemeral container for the given job and streams logs to w.
 // The container is automatically removed on exit (--rm equivalent).
 func (r *Runner) Execute(ctx context.Context, spec JobSpec, logWriter io.Writer) error {
@@ -237,41 +254,9 @@ func (r *Runner) Execute(ctx context.Context, spec JobSpec, logWriter io.Writer)
 	// Remove any leftover container from a previous failed attempt with the same name.
 	_ = r.docker.ContainerRemove(ctx, containerName, container.RemoveOptions{Force: true})
 
-	// Scoped environment — credentials injected as env vars, never in image.
-	// ExtraEnv (decrypted stack env vars) is appended last so operators can
-	// override tool behaviour without touching the image.
-	minioSSL := "false"
-	if spec.MinioUseSSL {
-		minioSSL = "true"
-	}
-	env := []string{
-		"CRUCIBLE_RUN_ID=" + spec.RunID,
-		"CRUCIBLE_STACK_ID=" + spec.StackID,
-		"CRUCIBLE_API_URL=" + spec.APIURL,
-		"CRUCIBLE_JOB_TOKEN=" + spec.JobToken,
-		"CRUCIBLE_TOOL=" + spec.Tool,
-		"CRUCIBLE_REPO_URL=" + spec.RepoURL,
-		"CRUCIBLE_REPO_BRANCH=" + spec.RepoBranch,
-		"CRUCIBLE_PROJECT_ROOT=" + spec.ProjectRoot,
-		"CRUCIBLE_RUN_TYPE=" + spec.RunType,
-		"CRUCIBLE_VCS_TOKEN=" + spec.VCSToken, // empty string if no integration set
-	}
-	if spec.ToolVersion != "" {
-		env = append(env, "CRUCIBLE_TOOL_VERSION="+spec.ToolVersion)
-	}
-	// Inject MinIO credentials for Pulumi runners so they can configure the
-	// DIY S3 backend automatically. Not injected for other tools.
-	if spec.Tool == "pulumi" {
-		env = append(env,
-			"CRUCIBLE_MINIO_ENDPOINT="+spec.MinioEndpoint,
-			"CRUCIBLE_MINIO_ACCESS_KEY="+spec.MinioAccessKey,
-			"CRUCIBLE_MINIO_SECRET_KEY="+spec.MinioSecretKey,
-			"CRUCIBLE_MINIO_BUCKET_STATE="+spec.MinioBucketState,
-			"CRUCIBLE_MINIO_USE_SSL="+minioSSL,
-		)
-	}
-	env = append(env, spec.ExtraEnv...)
-	env = append(env, oidcEnv(spec)...)
+	// Scoped environment: credentials injected as env vars, never in the image.
+	// No object-store credential is ever part of it (SEC-03); see runEnv.
+	env := runEnv(spec)
 
 	containerID, err := r.createContainer(ctx, spec, image, containerName, env, logWriter)
 	if err != nil {

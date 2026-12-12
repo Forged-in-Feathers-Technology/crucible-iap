@@ -66,6 +66,8 @@ export interface Stack {
 	is_disabled: boolean;
 	is_locked: boolean;
 	lock_reason?: string;
+	// Advisory notice from the API (for example a Pulumi stack without a backend).
+	warning?: string;
 	scheduled_destroy_at?: string;
 	plan_schedule?: string;
 	apply_schedule?: string;
@@ -342,6 +344,9 @@ export interface CloudOIDCConfig {
 
 // Where operators find the steps to restore missing state. Mirrors
 // statebackend.RestoreDocURL in the API; the link is never taken from a response.
+export const PULUMI_BACKEND_DOC_URL =
+	'https://github.com/Forged-in-Feathers-Technology/crucible-iap/blob/main/docs/operator-guide.md#move-pulumi-state-out-of-minio';
+
 export const RESTORE_DOC_URL =
 	'https://github.com/Forged-in-Feathers-Technology/crucible-iap/blob/main/docs/operator-guide.md#restore-missing-state';
 

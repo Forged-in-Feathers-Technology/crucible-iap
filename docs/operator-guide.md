@@ -655,6 +655,94 @@ runner image too old (contract none, need 2); pull <image>
 
 A per-stack custom `runner_image` without the label, or below the minimum, only gets a warning line in the run log and the run proceeds. Images built `FROM` the official runner inherit the label.
 
+### Move Pulumi state out of MinIO
+
+From v0.9.11, no run receives storage credentials and run containers cannot reach MinIO (the bundled `minio` service is no longer on the runner network). A Pulumi stack therefore needs its own state backend: set `PULUMI_BACKEND_URL` (and the credentials that backend needs) as stack env vars. A Pulumi run without it stops before it clones the repository, with this line:
+
+```text
+PULUMI_BACKEND_URL is not set: Crucible no longer stores Pulumi state for you. ...
+```
+
+Crucible-held Pulumi state returns in a later release. Until then, state is yours to keep, and Crucible offers no endpoint that hands out the old state: moving it is a manual step on your side, described here.
+
+**Who is affected:** Pulumi stacks that ran on the built-in worker without their own `PULUMI_BACKEND_URL`. Stacks that already set it are not affected. Because the MinIO root key was exposed to every Pulumi run before this release, also rotate `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` after the move: see [Rotate MinIO credentials](#rotate-minio-credentials).
+
+**Where the old state is:** under `.pulumi/` in the state bucket (`MINIO_BUCKET_STATE`, default `crucible-state`). The Pulumi stack is named `crucible-<stackID>` unless you set `CRUCIBLE_PULUMI_STACK` on the stack, and its file is `.pulumi/stacks/<project>/<stack>.json`, where `<project>` is the `name` in your `Pulumi.yaml`.
+
+Do this before the first run on v0.9.11. Placeholders below are in angle brackets; substitute your own values and never paste real keys into shared notes.
+
+#### Option A: copy the `.pulumi/` tree with mc
+
+The MinIO container ships `mc` (see [MinIO backup](#minio-backup)). Copy the tree out of MinIO to the host:
+
+```bash
+docker compose exec minio mc alias set crucible http://localhost:9000 <MINIO_ACCESS_KEY> <MINIO_SECRET_KEY>
+docker compose exec minio mc mirror crucible/crucible-state/.pulumi /tmp/pulumi-state/.pulumi
+docker compose cp minio:/tmp/pulumi-state/. <dir>
+```
+
+`<dir>/.pulumi` now holds the full state of every Pulumi stack. Copy that tree into the target bucket, keeping the `.pulumi/` prefix, with your provider's own tool (for S3: `aws s3 sync <dir>/.pulumi s3://<new-bucket>/.pulumi`). If the target is another S3-compatible server, `mc mirror` does the same from a second alias:
+
+```bash
+mc alias set target <TARGET_URL> <TARGET_ACCESS_KEY> <TARGET_SECRET_KEY>
+mc mirror <dir>/.pulumi target/<new-bucket>/.pulumi
+```
+
+Then set `PULUMI_BACKEND_URL` on the stack to that bucket, for example `s3://<new-bucket>?region=<region>`.
+
+#### Option B: move one stack with the pulumi CLI
+
+Use this when you want a single stack, or the target is not a plain object store. Run it in a checkout of the stack's repository (the directory with `Pulumi.yaml`), with the same passphrase the stack has always used, after Option A's first part has put the tree in `<dir>`:
+
+```bash
+export PULUMI_CONFIG_PASSPHRASE='<the stack passphrase>'
+pulumi login file://<dir>
+pulumi stack export --stack crucible-<stackID> --file stack.json
+pulumi login <new backend URL>
+pulumi stack init crucible-<stackID> --secrets-provider passphrase
+pulumi stack import --stack crucible-<stackID> --file stack.json
+pulumi stack ls
+```
+
+`stack.json` holds the full stack state; treat it as a secret and delete it afterwards. Then set `PULUMI_BACKEND_URL` (and its credentials) as stack env vars, and run a proposed run: the preview must show no changes you did not expect before you confirm anything.
+
+**Do not use `file://` as the stack's `PULUMI_BACKEND_URL`.** Runs execute in a throwaway workspace, so a local state directory is discarded when the run ends and the next run starts from an empty stack. Use a bucket or another remote backend.
+
+### Rotate MinIO credentials
+
+Up to v0.9.10, Pulumi runs on the built-in worker received the MinIO root credentials (`MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`) in their environment and could reach MinIO over the runner network. If any Pulumi stack ever ran on the built-in worker, treat the MinIO root key as exposed and rotate it. OpenTofu, Terraform and Ansible runs, and external agents, did not receive it by this path. Do the rotation after [moving Pulumi state out of MinIO](#move-pulumi-state-out-of-minio).
+
+MinIO reads its root credentials from `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` on every start, so rotating means changing them and restarting MinIO. Existing buckets and objects are kept. In this stack `MINIO_ROOT_PASSWORD` is `MINIO_SECRET_KEY` and `MINIO_ROOT_USER` is `MINIO_ACCESS_KEY`, and the API and worker read the same two values, so all three services must change together:
+
+1. Wait for active runs to finish.
+2. Stop the services that use the key:
+
+   ```bash
+   docker compose stop crucible-worker crucible-api
+   ```
+
+3. In `.env`, set a new strong `MINIO_SECRET_KEY` (for example the output of `openssl rand -base64 36`). Optionally set a new `MINIO_ACCESS_KEY` too. Never reuse the old value.
+4. Recreate MinIO with the new values and wait until it is healthy:
+
+   ```bash
+   docker compose up -d minio
+   docker compose ps minio
+   ```
+
+5. Start everything else:
+
+   ```bash
+   docker compose up -d
+   ```
+
+You can do this together with the v0.9.11 upgrade: `docker compose up -d` recreates `minio` anyway (the v0.9.11 compose file moves it to the backend network only), so expect brief storage downtime. Compose overrides that relied on runs reaching MinIO will stop working, which is intended.
+
+Notes:
+
+- Installs on external S3 (`MINIO_ENDPOINT` points elsewhere) rotate the access key at their provider, then update `.env` and restart the API and worker.
+- Extra MinIO users created with `mc admin` are separate from the root key and are not affected.
+- If you used the root key in other places (backup scripts, `mc` aliases), update them too.
+
 ### v0.2.x → v0.3.0
 
 No `.env` changes required. The following runner-layer bugs are fixed in this release — all changes are in the ephemeral job container, not the API.

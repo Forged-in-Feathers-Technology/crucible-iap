@@ -185,8 +185,9 @@ jobs:
       - name: misspell
         run: misspell -error api/ runner/ docs/ README.md
 
-      - name: Runner state pre-check test
-        run: bash runner/tests/state_precheck_test.sh
+      - name: Runner shell tests
+        run: |
+          for t in runner/tests/*_test.sh; do echo "== ${t}"; bash "${t}" || exit 1; done
 
   vuln:
     name: Vulnerability scan (Go)

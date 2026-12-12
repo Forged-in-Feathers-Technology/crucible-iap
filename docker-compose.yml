@@ -212,9 +212,9 @@ services:
     volumes:
       - minio_data:/data
     networks:
+      # Backend network only: run containers share the runner network and must
+      # never be able to reach the object store (SEC-03).
       - backend
-      # Pulumi runners talk directly to MinIO for DIY S3 backend state storage.
-      - runner
     healthcheck:
       test: ["CMD", "mc", "ready", "local"]
       interval: 10s

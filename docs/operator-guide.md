@@ -216,11 +216,27 @@ The following are managed via **Settings → Runner** and **Settings → Retenti
 
 ### Provider caching
 
-Crucible caches OpenTofu/Terraform provider binaries in MinIO under the `provider-cache/` prefix. Before each run, the worker checks for a cached copy of each provider and restores it to the runner workspace. After a successful `init`, any newly downloaded providers are uploaded back to the cache.
+Crucible caches OpenTofu/Terraform provider binaries in the artifacts bucket. Before `init`, the runner restores the org's cached providers into the workspace. After a successful `init`, any newly downloaded providers are uploaded back to the cache.
 
-This is transparent to stacks — no configuration is required. The first run for a given provider version downloads from the registry; subsequent runs skip the download entirely. On slow registries or air-gapped environments the speedup is significant.
+This is transparent to stacks, with no configuration required. The first run for a given provider version in an org downloads from the registry; later runs in that org skip the download.
 
-Cached providers are keyed by `provider-cache/<hostname>/<namespace>/<type>/<version>/<os>_<arch>/`. Entries are never automatically evicted — delete objects from MinIO manually if you need to force a fresh download.
+**Layout.** Entries are stored per org under `provider-cache/<orgID>/<hostname>/<namespace>/<type>/<version>/<os>_<arch>/`. The org always comes from the run's job token (the token names the stack, the stack belongs to one org); nothing the run sends, such as a path, query string or header, can select another org. A run can list, read and overwrite only its own org's entries, so one org cannot plant a provider binary that another org's runs then execute.
+
+**Key checks.** The API validates every cache key before touching storage: only plain relative paths made of letters, digits and `. _ + : @ ~ -` are accepted, and `..`, empty segments, backslashes, percent-encoded bytes, control characters and keys over 1024 bytes are refused. The runner applies the same rule to the keys it restores and uploads, so a bad list response cannot write outside the cache directory.
+
+**After upgrading.** Each org's first run downloads its providers from the registry again, because the cache is empty until it is filled under the new per-org prefix. Objects that earlier versions left directly under `provider-cache/<hostname>/` (without an org ID) are no longer read, listed or served, because any org could have written them. They are not deleted for you. To reclaim the space, list and remove them with `mc` once you have confirmed nothing else uses them:
+
+```bash
+mc alias set crucible http://<minio-host>:9000 <access-key> <secret-key>
+mc ls crucible/<artifacts-bucket>/provider-cache/
+mc rm --recursive --force crucible/<artifacts-bucket>/provider-cache/<hostname>/
+```
+
+Only remove the old `<hostname>` directories (for example `registry.opentofu.org`). Directories named with an org ID hold the live per-org cache.
+
+**Residual risk.** The boundary is the org, not the stack: any stack in an org can write that org's cache, so a stack with a hostile repository could plant a provider that other stacks in the same org then run. Keep stacks that need different trust levels in different orgs.
+
+Entries are never evicted automatically. Delete objects under an org's prefix if you need to force a fresh download. Before v0.9.11 the cache routes did not work at all (the runner could not store or fetch anything), so no earlier version actually served cached providers.
 
 ### Tool versions and checksum verification
 

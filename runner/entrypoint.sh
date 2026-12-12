@@ -19,6 +19,26 @@ CRUCIBLE_PROJECT_ROOT="${CRUCIBLE_PROJECT_ROOT:-.}"
 CRUCIBLE_RUN_TYPE="${CRUCIBLE_RUN_TYPE:-tracked}"
 CRUCIBLE_VCS_TOKEN="${CRUCIBLE_VCS_TOKEN:-}"
 
+# ── Validate the tool version before any URL or path is built (SEC-06) ───────
+# Same pattern as api/internal/toolversion (runner/tests/tool_version_test.sh
+# keeps them identical). Assigned unconditionally so a stack env var named
+# TOOL_VERSION_RE cannot replace it. Empty means the version baked into the image.
+TOOL_VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'
+validate_tool_version() {
+    local LC_ALL=C
+    local v="${CRUCIBLE_TOOL_VERSION:-}"
+    [[ -z "${v}" ]] && return 0
+    if (( ${#v} <= 64 )) && [[ "${v}" =~ ${TOOL_VERSION_RE} ]]; then
+        return 0
+    fi
+    # Printable copy for the log: bash-native, because the image's busybox tr
+    # does not honour [:print:].
+    local printable="${v//[^[:print:]]/?}"
+    printable="${printable:0:64}"
+    fail "invalid tool_version '${printable}': must be MAJOR.MINOR.PATCH with an optional pre-release suffix such as 1.9.0 or 1.10.0-rc1, without a leading v; fix or clear tool_version on the stack"
+}
+validate_tool_version
+
 # ── Pulumi needs its own state backend ───────────────────────────────────────
 # Crucible no longer stores Pulumi state for you and no run holds an object-store
 # credential. A missing backend must stop the run before anything else happens:

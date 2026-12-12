@@ -4,6 +4,10 @@
 
 FROM alpine:3.21@sha256:22e0ec13c0db6b3e1ba3280e831fc50ba7bffe58e81f31670a64b1afede247bc
 
+# The worker refuses a default runner image below this contract; bump it when the
+# worker needs a newer entrypoint (api/internal/runner MinRunnerContract).
+LABEL io.crucible.runner-contract="2"
+
 ARG OPENTOFU_VERSION=1.9.0
 ARG TERRAFORM_VERSION=1.10.5
 ARG ANSIBLE_VERSION=11.2.0

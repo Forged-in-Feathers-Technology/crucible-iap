@@ -635,6 +635,26 @@ Pull the new image first — the migration files are embedded in the binary, so 
 
 **Before upgrading:** read the release notes for breaking changes to `.env` variables.
 
+### Runner image refresh
+
+Runs execute in the runner image, so an upgrade only takes effect once the new runner image is on the Docker host. The worker and every agent handle this for you:
+
+- When the worker or an agent starts, it re-pulls the default runner image (`RUNNER_DEFAULT_IMAGE`) in the background. `docker compose pull && docker compose up -d` is enough; the restart triggers the pull. A registry that is down at start never stops the worker, and a run that arrives during the pull waits for it instead of pulling again.
+- After that, an image referenced by tag is re-checked at most every 24 hours, on the next run. It is never pulled before every run. A failed pull is retried no sooner than 15 minutes later.
+- Per-stack custom runner images are not known at start. They are pulled on their first run after a start and then at most every 24 hours.
+- An image referenced by digest (`@sha256:...`) is never re-pulled when a local copy exists, so a pinned image stays exactly what you pinned.
+- A failed pull with a local copy is a warning in the worker log and the run log, and the run continues on the local image. Air-gapped installs keep working: load the image with `docker load` (or serve it from a local registry) and set `RUNNER_DEFAULT_IMAGE` to it. A failed pull with no local copy fails the run with the pull error.
+
+The default runner image carries a contract label, `io.crucible.runner-contract`, and the worker needs the value to be at least 2. An older or unlabelled default image fails the run with:
+
+```text
+runner image too old (contract none, need 2); pull <image>
+```
+
+`contract` shows the label value found, or `none` when the label is missing. Fix it with `docker pull <image>` (or `docker compose pull`) on the host that runs the worker or agent, then run again. Local development builds use `docker build -t <tag> runner/`.
+
+A per-stack custom `runner_image` without the label, or below the minimum, only gets a warning line in the run log and the run proceeds. Images built `FROM` the official runner inherit the label.
+
 ### v0.2.x → v0.3.0
 
 No `.env` changes required. The following runner-layer bugs are fixed in this release — all changes are in the ephemeral job container, not the API.

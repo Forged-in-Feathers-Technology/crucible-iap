@@ -391,85 +391,161 @@ TFEOF
     esac
 }
 
-# Download a pinned OpenTofu version and return the binary path via stdout.
-# Prints the system "tofu" path when CRUCIBLE_TOOL_VERSION is unset or empty.
+# ── Verified tool versions (SEC-05) ──────────────────────────────────────────
+# The versions baked into the image come from one root-owned file written by the
+# Dockerfile, so this script holds no second copy of any version. Both variables
+# are assigned unconditionally so a stack env var of the same name cannot
+# redirect them. There is deliberately no setting that skips a check or changes
+# where tools are downloaded from.
+BAKED_VERSIONS_FILE=/usr/local/share/crucible/baked-versions
+VERSIONED_DIR=/tmp/versioned
+
+# baked_lookup <tool>: print the baked version, or nothing when absent.
+baked_lookup() {
+    awk -F= -v k="$1" '$1 == k { print $2; exit }' "${BAKED_VERSIONS_FILE}" 2>/dev/null || true
+}
+
+# baked_version <tool>: the version of <tool> baked into this image.
+baked_version() {
+    local tool="$1" v
+    v="$(baked_lookup "${tool}")"
+    [[ -n "${v}" ]] || fail "baked ${tool} version missing from ${BAKED_VERSIONS_FILE}; pull the runner image again"
+    printf '%s\n' "${v}"
+}
+
+# tool_remedy <tool>: the closing text of every verification failure line.
+tool_remedy() {
+    local b
+    b="$(baked_lookup "$1")"
+    printf "clear this stack's tool_version to use the baked %s %s, or choose a version that publishes checksums" "$1" "${b:-version}"
+}
+
+# verify_download <tool> <ver> <file> <name> <sums-url>
+# Returns only when the SHA-256 of <file> equals the value the vendor publishes
+# for the exact filename <name>. Every other outcome deletes <file> and fails.
+verify_download() {
+    local tool="$1" ver="$2" file="$3" name="$4" url="$5"
+    local remedy sums code hashes want got n
+    remedy="$(tool_remedy "${tool}")"
+    mkdir -p "${VERSIONED_DIR}" || fail "cannot create ${VERSIONED_DIR}"
+    sums="$(mktemp "${VERSIONED_DIR}/sums.XXXXXX")" || { rm -f "${file}"; fail "cannot create a temp file for the checksum file; ${remedy}"; }
+    code="$(curl -sSL --proto '=https' --proto-redir '=https' --max-redirs 5 \
+            --connect-timeout 10 --max-time 60 --max-filesize 1048576 \
+            -o "${sums}" -w '%{http_code}' "${url}" 2>/dev/null)" || code="000"
+    case "${code}" in
+        200) ;;
+        404) rm -f "${sums}" "${file}"; fail "no checksum file is published for ${tool} v${ver}; ${remedy}" ;;
+        *)   rm -f "${sums}" "${file}"; fail "checksum file for ${tool} v${ver} could not be fetched (HTTP ${code}); ${remedy}" ;;
+    esac
+    # Exact filename match only; a leading * marks sha256sum binary mode.
+    hashes="$(awk -v f="${name}" '{ sub(/\r$/, "") } $2 == f || $2 == "*" f { print tolower($1) }' "${sums}" | sort -u)"
+    rm -f "${sums}"
+    n="$(printf '%s' "${hashes}" | grep -c . || true)"
+    if (( n > 1 )); then
+        rm -f "${file}"
+        fail "checksum file lists conflicting hashes for ${name}; ${remedy}"
+    fi
+    want="${hashes}"
+    [[ "${want}" =~ ^[0-9a-f]{64}$ ]] || { rm -f "${file}"; fail "checksum file has no entry for ${name}; ${remedy}"; }
+    got="$(sha256sum "${file}" | awk '{ print $1 }')" || { rm -f "${file}"; fail "could not hash ${name}; ${remedy}"; }
+    [[ "${got}" == "${want}" ]] || { rm -f "${file}"; fail "checksum mismatch for ${name} (expected ${want:0:12}..., got ${got:0:12}...); ${remedy}"; }
+}
+
+# download_verified <tool> <ver> <url> <name> <sums-url> <out>
+# Fetches the binary first, then verifies it against the vendor sums file, then
+# moves it to <out>. Nothing unverified is ever left at <out>.
+download_verified() {
+    local tool="$1" ver="$2" url="$3" name="$4" sums_url="$5" out="$6"
+    local tmp="${VERSIONED_DIR}/dl-${tool}-${ver}.$$"
+    mkdir -p "${VERSIONED_DIR}" || fail "cannot create ${VERSIONED_DIR}"
+    log "downloading ${tool} v${ver}"
+    if ! curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 \
+            --connect-timeout 10 --max-time 600 -o "${tmp}" "${url}"; then
+        rm -f "${tmp}"
+        fail "failed to download ${tool} v${ver}; $(tool_remedy "${tool}")"
+    fi
+    verify_download "${tool}" "${ver}" "${tmp}" "${name}" "${sums_url}"
+    mv "${tmp}" "${out}" || { rm -f "${tmp}"; fail "failed to store ${tool} v${ver}"; }
+}
+
+# fetch_zip_tool <tool> <member> <ver> <url> <name> <sums-url>: print the path of
+# the verified binary <member> extracted from the vendor zip.
+fetch_zip_tool() {
+    local tool="$1" member="$2" ver="$3" url="$4" name="$5" sums_url="$6"
+    local dest="${VERSIONED_DIR}/${member}-${ver}" zip tmpd
+    zip="${dest}.zip"
+    download_verified "${tool}" "${ver}" "${url}" "${name}" "${sums_url}" "${zip}" || exit 1
+    tmpd="$(mktemp -d "${VERSIONED_DIR}/extract.XXXXXX")" || { rm -f "${zip}"; fail "failed to extract ${tool} v${ver}"; }
+    if ! unzip -q "${zip}" "${member}" -d "${tmpd}" || ! mv "${tmpd}/${member}" "${dest}"; then
+        rm -rf "${zip}" "${tmpd}"
+        fail "failed to extract ${tool} v${ver}"
+    fi
+    chmod 0755 "${dest}"
+    rm -rf "${zip}" "${tmpd}"
+    printf '%s\n' "${dest}"
+}
+
+# Resolve the OpenTofu binary and print its path. An empty version, or one equal
+# to the baked version, uses the baked binary with no network call; any other
+# version is downloaded and verified, and a failure stops the run.
 resolve_opentofu_bin() {
-    local ver="${CRUCIBLE_TOOL_VERSION:-}"
-    if [[ -z "${ver}" ]]; then
-        echo "tofu"
-        return
-    fi
-    local arch
+    local ver="${CRUCIBLE_TOOL_VERSION:-}" baked arch
+    if [[ -z "${ver}" ]]; then echo "tofu"; return 0; fi
+    baked="$(baked_version opentofu)" || exit 1
+    if [[ "${ver}" == "${baked}" ]]; then echo "tofu"; return 0; fi
     arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
-    local dest="/tmp/versioned/tofu-${ver}"
-    if [[ ! -x "${dest}" ]]; then
-        log "downloading opentofu v${ver} (${arch})"
-        mkdir -p /tmp/versioned
-        curl -fsSL \
-            "https://github.com/opentofu/opentofu/releases/download/v${ver}/tofu_${ver}_linux_${arch}.zip" \
-            -o /tmp/tofu-download.zip \
-            || fail "failed to download opentofu v${ver}"
-        unzip -q /tmp/tofu-download.zip tofu -d /tmp/versioned-extract/ \
-            || fail "failed to extract opentofu v${ver}"
-        mv /tmp/versioned-extract/tofu "${dest}"
-        chmod +x "${dest}"
-        rm -f /tmp/tofu-download.zip
-    fi
-    echo "${dest}"
+    fetch_zip_tool opentofu tofu "${ver}" \
+        "https://github.com/opentofu/opentofu/releases/download/v${ver}/tofu_${ver}_linux_${arch}.zip" \
+        "tofu_${ver}_linux_${arch}.zip" \
+        "https://github.com/opentofu/opentofu/releases/download/v${ver}/tofu_${ver}_SHA256SUMS" || exit 1
 }
 
-# Download a pinned Terraform version and return the binary path via stdout.
-# Prints the system "terraform" path when CRUCIBLE_TOOL_VERSION is unset or empty.
+# Same rules for Terraform.
 resolve_terraform_bin() {
-    local ver="${CRUCIBLE_TOOL_VERSION:-}"
-    if [[ -z "${ver}" ]]; then
-        echo "terraform"
-        return
-    fi
-    local arch
+    local ver="${CRUCIBLE_TOOL_VERSION:-}" baked arch
+    if [[ -z "${ver}" ]]; then echo "terraform"; return 0; fi
+    baked="$(baked_version terraform)" || exit 1
+    if [[ "${ver}" == "${baked}" ]]; then echo "terraform"; return 0; fi
     arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
-    local dest="/tmp/versioned/terraform-${ver}"
-    if [[ ! -x "${dest}" ]]; then
-        log "downloading terraform v${ver} (${arch})"
-        mkdir -p /tmp/versioned
-        curl -fsSL \
-            "https://releases.hashicorp.com/terraform/${ver}/terraform_${ver}_linux_${arch}.zip" \
-            -o /tmp/terraform-download.zip \
-            || fail "failed to download terraform v${ver}"
-        unzip -q /tmp/terraform-download.zip terraform -d /tmp/versioned-extract/ \
-            || fail "failed to extract terraform v${ver}"
-        mv /tmp/versioned-extract/terraform "${dest}"
-        chmod +x "${dest}"
-        rm -f /tmp/terraform-download.zip
-    fi
-    echo "${dest}"
+    fetch_zip_tool terraform terraform "${ver}" \
+        "https://releases.hashicorp.com/terraform/${ver}/terraform_${ver}_linux_${arch}.zip" \
+        "terraform_${ver}_linux_${arch}.zip" \
+        "https://releases.hashicorp.com/terraform/${ver}/terraform_${ver}_SHA256SUMS" || exit 1
 }
 
-run_opentofu()  { run_tf_generic "$(resolve_opentofu_bin)"; }
-run_terraform() { run_tf_generic "$(resolve_terraform_bin)"; }
+run_opentofu() {
+    local bin
+    bin="$(resolve_opentofu_bin)" || exit 1
+    run_tf_generic "${bin}"
+}
+run_terraform() {
+    local bin
+    bin="$(resolve_terraform_bin)" || exit 1
+    run_tf_generic "${bin}"
+}
 
 # ── Terragrunt ────────────────────────────────────────────────────────────────
 
+# Same rules for Terragrunt; the binary is a plain file, not a zip.
 resolve_terragrunt_bin() {
-    local ver="${CRUCIBLE_TOOL_VERSION:-0.72.1}"
-    local arch
+    local ver="${CRUCIBLE_TOOL_VERSION:-}" baked arch dest
+    if [[ -z "${ver}" ]]; then echo "/usr/local/bin/terragrunt"; return 0; fi
+    baked="$(baked_version terragrunt)" || exit 1
+    if [[ "${ver}" == "${baked}" ]]; then echo "/usr/local/bin/terragrunt"; return 0; fi
     arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
-    local dest="/tmp/versioned/terragrunt-${ver}"
-    if [[ ! -x "${dest}" ]]; then
-        log "downloading terragrunt v${ver} (${arch})"
-        mkdir -p /tmp/versioned
-        curl -fsSL \
-            "https://github.com/gruntwork-io/terragrunt/releases/download/v${ver}/terragrunt_linux_${arch}" \
-            -o "${dest}" \
-            || fail "failed to download terragrunt v${ver}"
-        chmod +x "${dest}"
-    fi
-    echo "${dest}"
+    dest="${VERSIONED_DIR}/terragrunt-${ver}"
+    download_verified terragrunt "${ver}" \
+        "https://github.com/gruntwork-io/terragrunt/releases/download/v${ver}/terragrunt_linux_${arch}" \
+        "terragrunt_linux_${arch}" \
+        "https://github.com/gruntwork-io/terragrunt/releases/download/v${ver}/SHA256SUMS" \
+        "${dest}" || exit 1
+    chmod 0755 "${dest}"
+    printf '%s\n' "${dest}"
 }
 
 run_terragrunt() {
     local tg
-    tg="$(resolve_terragrunt_bin)"
+    tg="$(resolve_terragrunt_bin)" || exit 1
     log "tool=terragrunt run_type=${CRUCIBLE_RUN_TYPE}"
     log "version: $(${tg} --version 2>&1 | head -1)"
 

@@ -331,6 +331,42 @@ cloudflare-iac/
 └── email.tf             # cloudflare_email_routing_rule
 ```
 
+## Putting Crucible itself behind Cloudflare
+
+This section is about the Crucible server's own hostname being proxied by Cloudflare (the orange cloud), not about the stacks it manages. It changes what Crucible sees as the client address.
+
+What Cloudflare documents ([Cloudflare HTTP request headers](https://developers.cloudflare.com/fundamentals/reference/http-headers/), [Cloudflare IP addresses](https://developers.cloudflare.com/fundamentals/concepts/cloudflare-ip-addresses/)):
+
+- For a request that carried no `X-Forwarded-For`, Cloudflare sends the visitor's address, identical to `CF-Connecting-IP`. If the request already carried one, Cloudflare appends the address of the proxy that connected to it. Crucible reads the header from the right, so what it takes is the address Cloudflare added.
+- Proxied traffic reaches your origin from Cloudflare's published ranges ([IPv4](https://www.cloudflare.com/ips-v4), [IPv6](https://www.cloudflare.com/ips-v6)). Those ranges are shared by all Cloudflare customers.
+- Because the ranges are shared, Cloudflare says to authenticate the Cloudflare-to-origin connection before trusting visitor-IP headers, for example with mutual TLS (Authenticated Origin Pulls) using a certificate dedicated to your zone, or to use Cloudflare Tunnel and block direct public access to the origin. Without that, anyone with a Cloudflare account can send requests to your origin from those same ranges.
+
+Configure two places, because the bundled Caddy sits between Cloudflare and the API:
+
+1. **Caddy** ignores `X-Forwarded-For` from any peer it does not trust ([Caddy `trusted_proxies`](https://caddyserver.com/docs/caddyfile/options#trusted-proxies)). Add the Cloudflare ranges to the global options block of `deploy/caddy/Caddyfile`, so Caddy reads the visitor address from Cloudflare and forwards it:
+
+   ```caddyfile
+   {
+   	servers {
+   		trusted_proxies static <cloudflare ranges from the IPv4 and IPv6 lists above>
+   	}
+   }
+   ```
+
+   Caddy appends the Cloudflare address it saw to the header, so the API receives `X-Forwarded-For: <visitor>, <cloudflare address>`.
+
+2. **Crucible**: set `TRUSTED_PROXIES` to the Cloudflare ranges plus the Docker network that Caddy and the API share (find its subnet with `docker network inspect`). Setting the variable replaces the private-range default, so the Caddy-to-API hop must be listed too, otherwise the header is ignored. With the default alone, Crucible would stop at the Cloudflare address (public, so not trusted) and record it as the client.
+
+   ```bash
+   TRUSTED_PROXIES=<docker network subnet>,173.245.48.0/20,103.21.244.0/22,...
+   ```
+
+   Cloudflare can change its ranges. Re-check the lists from time to time and update both places.
+
+If you use a Cloudflare Tunnel instead, the connection to your host comes from `cloudflared` inside your network rather than from Cloudflare's ranges. Point it at Caddy, add the address `cloudflared` connects from to Caddy's `trusted_proxies`, and leave `TRUSTED_PROXIES` unset (the default already trusts private addresses). Verify the result with the check below, because the header contents depend on your tunnel setup, which this guide does not cover.
+
+Check: log in from another machine and confirm the **Audit log** row shows that machine's address. Details on the setting are in the [operator guide](../operator-guide.md#client-ip-and-trusted-proxies).
+
 ## OPA policies for Cloudflare stacks
 
 Attach OPA policies in Crucible to guard against accidental deletion of critical records. The policy below blocks any automated destroy of a root apex A or AAAA record:

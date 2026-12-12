@@ -460,6 +460,23 @@ And update `RUNNER_API_URL` in `/etc/crucible-worker.env` on the GCE VM, then re
 sudo systemctl restart crucible-worker
 ```
 
+### Client IP behind Cloud Run
+
+Crucible reads the client address from `X-Forwarded-For` and trusts it only from a trusted peer (see the [operator guide](../operator-guide.md#client-ip-and-trusted-proxies)). Verify this on your deployment before relying on the audit log's IP column; Google's documentation does not settle it for the setup in this guide.
+
+What the Google documentation says:
+
+- The Cloud Run pages checked ([container contract](https://cloud.google.com/run/docs/container-contract), [invoking with HTTPS requests](https://cloud.google.com/run/docs/triggering/https-request), [ingress settings](https://cloud.google.com/run/docs/securing/ingress)) do not state what the Cloud Run front end puts in `X-Forwarded-For`, or the source addresses it connects from. The HTTPS request page mentions only `X-Forwarded-Proto`. This guide therefore does not claim a value for either.
+- If you put an external Application Load Balancer in front of Cloud Run, Google documents the header as `X-Forwarded-For: [SUPPLIED_VALUE,] CLIENT_IP, LOAD_BALANCER_IP` ([Application Load Balancer overview](https://cloud.google.com/load-balancing/docs/https)). The real client is the second-to-last entry, not the last, and Google states that only the two addresses the load balancer appends can be trusted. Crucible takes the right-most entry that is not a trusted proxy, so with the default trust it would record the load balancer's address as the client unless the load balancer's own IP is also in `TRUSTED_PROXIES`.
+
+What to do:
+
+1. Deploy with `TRUSTED_PROXIES` unset. If the peer or a header is not trusted, Crucible falls back to the connecting address, so the failure mode is that the audit log shows a Google address, never a forged one.
+2. Log in from another machine and open **Audit log**. If the row shows your machine's address, the default is correct for your setup.
+3. If it shows a Google or load balancer address, work out which proxy addresses appear in the forwarded header (for example by logging it from a test request) and set `TRUSTED_PROXIES` to the proxy ranges Crucible must skip, including the connecting peer: setting the variable replaces the default, so a peer outside the list is not trusted at all. Add it with `gcloud run services update $INSTANCE_NAME --region=$REGION --update-env-vars="TRUSTED_PROXIES=<cidr>,<cidr>"`.
+
+Runner containers on the worker VM call the API through the public Cloud Run URL, so they arrive through Google's front end rather than directly; the runner network exclusion only applies to a worker that reaches the API over a private route.
+
 ---
 
 ## Verification

@@ -4,6 +4,7 @@
 
 1. [Requirements](#requirements)
 2. [First-time deployment](#first-time-deployment)
+   - [Client IP and trusted proxies](#client-ip-and-trusted-proxies)
 3. [Configuration reference](#configuration-reference)
 4. [Cloud OIDC workload identity federation](#cloud-oidc-workload-identity-federation)
 5. [External worker agents](#external-worker-agents)
@@ -150,6 +151,26 @@ docker compose --profile external-proxy up -d
 
 See [`deploy/proxy-examples/`](../deploy/proxy-examples/) for ready-to-use configs including OPNsense Caddy plugin notes.
 
+### Client IP and trusted proxies
+
+Crucible records the caller's address in the audit log and keys its rate limits on it. Behind a reverse proxy the TCP peer is the proxy, so Crucible reads the client from the `X-Forwarded-For` header, but only when the peer is a proxy you trust.
+
+**`TRUSTED_PROXIES`** is a comma-separated list of CIDRs (for example `10.0.0.0/8,203.0.113.7/32`; write a single address as `a.b.c.d/32`).
+
+- **Unset (default):** peers in loopback, link-local and private ranges (RFC 1918 and `fc00::/7`) are trusted. This is correct for the bundled Caddy and for a proxy on the same private network.
+- **Set:** only the listed ranges are trusted, replacing the private-range default. Include every hop that sits between the client and the API, including the proxy that connects to Crucible directly. A peer outside the list is recorded under its own address and its forwarding headers are ignored.
+- **Invalid entry:** `crucible-iap serve` refuses to start and names the entry.
+
+How the address is chosen: when the peer is trusted, Crucible walks `X-Forwarded-For` from right to left and takes the first address that is not itself a trusted proxy. A client cannot choose its own address by sending a header of its own, as long as every trusted proxy adds the address it sees.
+
+**Run containers are never trusted.** Code in a run container can reach the API, so whatever `X-Forwarded-For` or `X-Real-IP` it sends is ignored, whatever `TRUSTED_PROXIES` says. Such requests are recorded under the container's own address and rate-limited per container. The worker records the runner network's subnets and gateways in the database when it starts (the network is `RUNNER_NETWORK`, default `crucible-runner`), and the API reloads them every 30 seconds. After you delete and recreate the runner network, restart the worker so it records the new ranges. Until a worker has started, nothing is recorded and no exclusion applies, but no runs exist either.
+
+**An external proxy must overwrite, not append to, a client-supplied `X-Forwarded-For`.** When every hop in the header is trusted, Crucible uses the left-most entry, which is whatever the client sent. The nginx example in [`deploy/proxy-examples/nginx.conf`](../deploy/proxy-examples/nginx.conf) sets `X-Forwarded-For $remote_addr`. If your proxy sits behind another trusted proxy (a CDN or cloud load balancer), see the guide for that platform instead: [AWS ECS](guides/deploy-aws-ecs.md#client-ip-behind-the-alb), [GCP Cloud Run](guides/deploy-gcp-cloudrun.md#client-ip-behind-cloud-run), [Cloudflare](guides/cloudflare.md#putting-crucible-itself-behind-cloudflare).
+
+**`X-Forwarded-Proto` and webhook URLs.** The web framework (echo 4.16) trusts `X-Forwarded-Proto` only from loopback, link-local and private peers, independent of `TRUSTED_PROXIES`. Behind a proxy that connects from a public address, the webhook URLs Crucible shows in the UI are built as `http://`. Register them with `https://` instead.
+
+Check the result after any proxy change: log in from another machine and confirm the **Audit log** row shows that machine's address.
+
 ---
 
 ## Configuration reference
@@ -177,6 +198,7 @@ See [`deploy/proxy-examples/`](../deploy/proxy-examples/) for ready-to-use confi
 | `CADDY_ACME_EMAIL` | no | — | Let's Encrypt email; blank = self-signed |
 | `CRUCIBLE_INSTANCE_ADMIN_EMAIL` | no | — | Email of the user who receives `is_instance_admin` on first login |
 | `CRUCIBLE_DISABLE_PERSONAL_ORGS` | no | `false` | Set `true` to skip auto-creating a personal org on login (MSP mode) |
+| `TRUSTED_PROXIES` | no | — (loopback, link-local and private ranges) | Comma-separated CIDRs of proxies trusted to report the client in `X-Forwarded-For`; replaces the default when set. See [Client IP and trusted proxies](#client-ip-and-trusted-proxies) |
 
 ### Runtime settings (UI-configurable)
 

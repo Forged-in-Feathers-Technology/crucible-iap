@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
 	"github.com/ponack/crucible-iap/internal/audit"
+	"github.com/ponack/crucible-iap/internal/toolversion"
 	"github.com/ponack/crucible-iap/internal/vault"
 )
 
@@ -159,6 +160,9 @@ func (h *Handler) Create(c echo.Context) error {
 	if req.VCSProvider == "" {
 		req.VCSProvider = "github"
 	}
+	if err := toolversion.Validate(req.ToolVersion); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
 
 	var b Blueprint
 	err := h.pool.QueryRow(c.Request().Context(), `
@@ -290,15 +294,10 @@ func (h *Handler) Export(c echo.Context) error {
 	return c.JSON(http.StatusOK, exp)
 }
 
-// Import creates a new blueprint from a BlueprintExport payload.
-func (h *Handler) Import(c echo.Context) error {
-	orgID := c.Get("orgID").(string)
-	userID := c.Get("userID").(string)
-
-	var req BlueprintExport
-	if err := c.Bind(&req); err != nil || req.Name == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "invalid blueprint export — name is required")
-	}
+// applyImportDefaults fills the defaults an import payload may omit and
+// rejects an invalid tool_version. It is separate from Import to keep that
+// handler within the gocyclo limit.
+func applyImportDefaults(req *BlueprintExport) error {
 	if req.Tool == "" {
 		req.Tool = "opentofu"
 	}
@@ -310,6 +309,21 @@ func (h *Handler) Import(c echo.Context) error {
 	}
 	if req.VCSProvider == "" {
 		req.VCSProvider = "github"
+	}
+	return toolversion.Validate(req.ToolVersion)
+}
+
+// Import creates a new blueprint from a BlueprintExport payload.
+func (h *Handler) Import(c echo.Context) error {
+	orgID := c.Get("orgID").(string)
+	userID := c.Get("userID").(string)
+
+	var req BlueprintExport
+	if err := c.Bind(&req); err != nil || req.Name == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid blueprint export — name is required")
+	}
+	if err := applyImportDefaults(&req); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 
 	tx, err := h.pool.Begin(c.Request().Context())
@@ -409,6 +423,11 @@ func (h *Handler) Update(c echo.Context) error {
 	}
 	if err := c.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
+	}
+	if req.ToolVersion != nil {
+		if err := toolversion.Validate(*req.ToolVersion); err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
 	}
 
 	var b Blueprint

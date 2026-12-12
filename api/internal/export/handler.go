@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
 	"github.com/ponack/crucible-iap/internal/audit"
+	"github.com/ponack/crucible-iap/internal/toolversion"
 	"github.com/ponack/crucible-iap/internal/vault"
 )
 
@@ -203,6 +204,28 @@ func (h *Handler) Export(c echo.Context) error {
 	return c.JSON(http.StatusOK, m)
 }
 
+// validateManifest checks every tool_version in the manifest before anything is
+// written, so an invalid value never leaves a half-imported org behind. It
+// names the first offending item as section[index] "name".
+func validateManifest(m Manifest) error {
+	for i, s := range m.Stacks {
+		if err := toolversion.Validate(s.ToolVersion); err != nil {
+			return fmt.Errorf("stacks[%d] %q: %w", i, s.Name, err)
+		}
+	}
+	for i, t := range m.Templates {
+		if err := toolversion.Validate(t.ToolVersion); err != nil {
+			return fmt.Errorf("stack_templates[%d] %q: %w", i, t.Name, err)
+		}
+	}
+	for i, b := range m.Blueprints {
+		if err := toolversion.Validate(b.ToolVersion); err != nil {
+			return fmt.Errorf("blueprints[%d] %q: %w", i, b.Name, err)
+		}
+	}
+	return nil
+}
+
 // Import reads a manifest and creates resources that don't already exist.
 func (h *Handler) Import(c echo.Context) error {
 	orgID := c.Get("orgID").(string)
@@ -215,6 +238,9 @@ func (h *Handler) Import(c echo.Context) error {
 	}
 	if m.Version != manifestVersion {
 		return echo.NewHTTPError(http.StatusBadRequest, "unsupported manifest version: "+m.Version)
+	}
+	if err := validateManifest(m); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 
 	result := ImportResult{}

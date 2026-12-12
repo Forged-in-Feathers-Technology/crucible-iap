@@ -63,8 +63,13 @@ RUN curl -fsSL "https://github.com/gruntwork-io/terragrunt/releases/download/v${
     && install -m 0755 /tmp/terragrunt /usr/local/bin/terragrunt \
     && rm /tmp/terragrunt
 
-# Install Ansible
-RUN pip3 install --no-cache-dir --break-system-packages ansible==${ANSIBLE_VERSION}
+# Install Ansible from a hash-locked requirements file (SEC-05, D-09). The
+# `ansible==` pin in requirements-ansible.txt must equal ANSIBLE_VERSION above;
+# runner/tests/ansible_lock_test.sh fails when they drift.
+COPY requirements-ansible.txt /tmp/requirements-ansible.txt
+RUN pip3 install --no-cache-dir --break-system-packages --require-hashes --only-binary=:all: \
+        -r /tmp/requirements-ansible.txt \
+    && rm /tmp/requirements-ansible.txt
 
 # Install Pulumi CLI
 RUN curl -fsSL "https://github.com/pulumi/pulumi/releases/download/v${PULUMI_VERSION}/pulumi-v${PULUMI_VERSION}-linux-x64.tar.gz" \

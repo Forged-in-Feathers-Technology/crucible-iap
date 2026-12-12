@@ -257,6 +257,8 @@ A failed verification never falls back to the baked binary or to any other versi
 
 **Bumping a baked version (maintainers).** Take the new hash from the vendor's published checksum file and compare it with an independent `sha256sum` of the file you downloaded. Update the `*_VERSION` and `*_SHA256_AMD64` build args together in `runner/Dockerfile`, then rebuild the image.
 
+**Ansible install.** Ansible is installed from the hash-locked `runner/requirements-ansible.txt` with `pip3 install --require-hashes --only-binary=:all:`, so a changed or substituted package fails the image build and no source package build script runs. Ansible stacks always use the baked version; switching the Ansible version at run time is not supported. Maintainers regenerate the file with `uv pip compile <file containing only ansible==VERSION> --generate-hashes --python-platform x86_64-unknown-linux-musl --python-version 3.12 --no-header --exclude-newer "$(date -u -d '14 days ago' +%Y-%m-%d)" -o runner/requirements-ansible.txt`. The 14-day cutoff keeps a freshly published, possibly compromised release out of the lock. Then update `ARG ANSIBLE_VERSION` in `runner/Dockerfile` to the same version, and check each package name and version on PyPI before committing.
+
 ### Custom run hooks
 
 Each stack supports four optional bash lifecycle hooks, configured in **Stacks** → *stack name* → **Edit** → **Run hooks**:

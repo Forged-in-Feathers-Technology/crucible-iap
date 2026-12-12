@@ -665,7 +665,7 @@ PULUMI_BACKEND_URL is not set: Crucible no longer stores Pulumi state for you. .
 
 Crucible-held Pulumi state returns in a later release. Until then, state is yours to keep, and Crucible offers no endpoint that hands out the old state: moving it is a manual step on your side, described here.
 
-**Who is affected:** Pulumi stacks that ran on the built-in worker without their own `PULUMI_BACKEND_URL`. Stacks that already set it are not affected. Because the MinIO root key was exposed to every Pulumi run before this release, also rotate `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` after the move (see the release notes).
+**Who is affected:** Pulumi stacks that ran on the built-in worker without their own `PULUMI_BACKEND_URL`. Stacks that already set it are not affected. Because the MinIO root key was exposed to every Pulumi run before this release, also rotate `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` after the move: see [Rotate MinIO credentials](#rotate-minio-credentials).
 
 **Where the old state is:** under `.pulumi/` in the state bucket (`MINIO_BUCKET_STATE`, default `crucible-state`). The Pulumi stack is named `crucible-<stackID>` unless you set `CRUCIBLE_PULUMI_STACK` on the stack, and its file is `.pulumi/stacks/<project>/<stack>.json`, where `<project>` is the `name` in your `Pulumi.yaml`.
 
@@ -707,6 +707,41 @@ pulumi stack ls
 `stack.json` holds the full stack state; treat it as a secret and delete it afterwards. Then set `PULUMI_BACKEND_URL` (and its credentials) as stack env vars, and run a proposed run: the preview must show no changes you did not expect before you confirm anything.
 
 **Do not use `file://` as the stack's `PULUMI_BACKEND_URL`.** Runs execute in a throwaway workspace, so a local state directory is discarded when the run ends and the next run starts from an empty stack. Use a bucket or another remote backend.
+
+### Rotate MinIO credentials
+
+Up to v0.9.10, Pulumi runs on the built-in worker received the MinIO root credentials (`MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`) in their environment and could reach MinIO over the runner network. If any Pulumi stack ever ran on the built-in worker, treat the MinIO root key as exposed and rotate it. OpenTofu, Terraform and Ansible runs, and external agents, did not receive it by this path. Do the rotation after [moving Pulumi state out of MinIO](#move-pulumi-state-out-of-minio).
+
+MinIO reads its root credentials from `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` on every start, so rotating means changing them and restarting MinIO. Existing buckets and objects are kept. In this stack `MINIO_ROOT_PASSWORD` is `MINIO_SECRET_KEY` and `MINIO_ROOT_USER` is `MINIO_ACCESS_KEY`, and the API and worker read the same two values, so all three services must change together:
+
+1. Wait for active runs to finish.
+2. Stop the services that use the key:
+
+   ```bash
+   docker compose stop crucible-worker crucible-api
+   ```
+
+3. In `.env`, set a new strong `MINIO_SECRET_KEY` (for example the output of `openssl rand -base64 36`). Optionally set a new `MINIO_ACCESS_KEY` too. Never reuse the old value.
+4. Recreate MinIO with the new values and wait until it is healthy:
+
+   ```bash
+   docker compose up -d minio
+   docker compose ps minio
+   ```
+
+5. Start everything else:
+
+   ```bash
+   docker compose up -d
+   ```
+
+You can do this together with the v0.9.11 upgrade: `docker compose up -d` recreates `minio` anyway (the v0.9.11 compose file moves it to the backend network only), so expect brief storage downtime. Compose overrides that relied on runs reaching MinIO will stop working, which is intended.
+
+Notes:
+
+- Installs on external S3 (`MINIO_ENDPOINT` points elsewhere) rotate the access key at their provider, then update `.env` and restart the API and worker.
+- Extra MinIO users created with `mc admin` are separate from the root key and are not affected.
+- If you used the root key in other places (backup scripts, `mc` aliases), update them too.
 
 ### v0.2.x → v0.3.0
 

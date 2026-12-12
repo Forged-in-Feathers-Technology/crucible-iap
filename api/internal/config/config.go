@@ -4,8 +4,10 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/spf13/viper"
 )
@@ -61,6 +63,12 @@ type Config struct {
 	// If empty, falls back to the URL derived from the incoming HTTP request.
 	RunnerAPIURL string `mapstructure:"RUNNER_API_URL"`
 
+	// TrustedProxies is a comma-separated list of CIDRs of the reverse proxies
+	// whose X-Forwarded-For header is trusted when deriving the client IP.
+	// Empty means loopback, link-local, RFC1918 and ULA ranges. Setting it
+	// replaces that default, so only the listed ranges are trusted.
+	TrustedProxies string `mapstructure:"TRUSTED_PROXIES"`
+
 	// AI run troubleshooting. AI_PROVIDER: "anthropic" (default) or "openai".
 	// ANTHROPIC_API_KEY kept for backward-compat; AI_API_KEY takes precedence.
 	AnthropicAPIKey string `mapstructure:"ANTHROPIC_API_KEY"`
@@ -115,6 +123,7 @@ func Load() (*Config, error) {
 	v.SetDefault("RUNNER_CPU_LIMIT", "1.0")
 	v.SetDefault("RUNNER_NETWORK", "crucible-runner")
 	v.SetDefault("RUNNER_API_URL", "")
+	v.SetDefault("TRUSTED_PROXIES", "")
 	v.SetDefault("CRUCIBLE_INSTANCE_ADMIN_EMAIL", "")
 	v.SetDefault("CRUCIBLE_DISABLE_PERSONAL_ORGS", false)
 
@@ -148,6 +157,10 @@ func (c *Config) ValidateServe() error {
 		return err
 	}
 
+	if _, err := ParseTrustedProxies(c.TrustedProxies); err != nil {
+		return fmt.Errorf("TRUSTED_PROXIES: %w", err)
+	}
+
 	// Warn on known-default values that signal an operator forgot to customise .env.
 	for _, pair := range [][2]string{
 		{"POSTGRES_PASSWORD", c.PostgresPassword},
@@ -159,6 +172,26 @@ func (c *Config) ValidateServe() error {
 	}
 
 	return nil
+}
+
+// ParseTrustedProxies parses the TRUSTED_PROXIES value: comma-separated CIDRs.
+// Whitespace and empty entries are ignored, host bits are masked (10.1.2.3/8
+// becomes 10.0.0.0/8). The error names the first bad entry; a single address
+// must be written with a prefix length (a.b.c.d/32).
+func ParseTrustedProxies(s string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, entry := range strings.Split(s, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(entry)
+		if err != nil {
+			return nil, fmt.Errorf("invalid entry %q: expected a CIDR such as 10.0.0.0/8 (write a single address as a.b.c.d/32): %w", entry, err)
+		}
+		out = append(out, p.Masked())
+	}
+	return out, nil
 }
 
 func validateRunnerLimits(memLimit, cpuLimit string) error {

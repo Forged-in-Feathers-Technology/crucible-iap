@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/client"
 	"github.com/docker/docker/pkg/stdcopy"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ponack/crucible-iap/internal/config"
 )
 
@@ -91,24 +93,84 @@ func New(cfg *config.Config) (*Runner, error) {
 
 // validateNetwork checks the configured runner network exists and logs an
 // actionable warning if not. Runs once at startup so operators learn about
-// misconfiguration before the first job is queued, not mid-run.
-func (r *Runner) validateNetwork(ctx context.Context) {
+// misconfiguration before the first job is queued, not mid-run. It returns the
+// matched network, or nil when the lookup failed or the network is missing.
+func (r *Runner) validateNetwork(ctx context.Context) *network.Summary {
 	networks, err := r.docker.NetworkList(ctx, network.ListOptions{
 		Filters: filters.NewArgs(filters.Arg("name", r.cfg.RunnerNetwork)),
 	})
 	if err != nil {
 		slog.Warn("could not verify runner network — Docker API error", "network", r.cfg.RunnerNetwork, "err", err)
-		return
+		return nil
 	}
-	for _, n := range networks {
-		if n.Name == r.cfg.RunnerNetwork {
-			return
+	for i := range networks {
+		if networks[i].Name == r.cfg.RunnerNetwork {
+			return &networks[i]
 		}
 	}
 	slog.Warn("runner network does not exist — containers will fail to start",
 		"network", r.cfg.RunnerNetwork,
 		"hint", fmt.Sprintf("docker network create %s", r.cfg.RunnerNetwork),
 	)
+	return nil
+}
+
+// networkRanges extracts the masked subnets and the gateway addresses from a
+// Docker IPAM config. A subnet with no usable Gateway gets Docker's default,
+// the first address after the network address. Unparsable subnets are skipped.
+func networkRanges(ipam network.IPAM) (cidrs, gateways []string) {
+	for _, c := range ipam.Config {
+		prefix, err := netip.ParsePrefix(c.Subnet)
+		if err != nil {
+			continue
+		}
+		prefix = prefix.Masked()
+		cidrs = append(cidrs, prefix.String())
+		if gw, err := netip.ParseAddr(c.Gateway); err == nil {
+			gateways = append(gateways, gw.Unmap().String())
+		} else {
+			gateways = append(gateways, prefix.Addr().Next().String())
+		}
+	}
+	return cidrs, gateways
+}
+
+// RecordNetworkRanges stores the runner network's subnets and gateways in
+// runner_networks so the API can tell run containers apart from proxies when it
+// decides whose forwarding headers to trust. A Docker error or a missing
+// network is only logged (runs cannot start without the network anyway); a
+// database error is returned.
+func (r *Runner) RecordNetworkRanges(ctx context.Context, pool *pgxpool.Pool) error {
+	n := r.validateNetwork(ctx)
+	if n == nil {
+		return nil
+	}
+	cidrs, gateways := networkRanges(n.IPAM)
+	if err := recordNetworkRanges(ctx, pool, n.Name, cidrs, gateways); err != nil {
+		return err
+	}
+	slog.Info("runner: recorded network ranges", "network", n.Name, "cidrs", cidrs, "gateways", gateways)
+	return nil
+}
+
+// recordNetworkRanges upserts one row per network name.
+func recordNetworkRanges(ctx context.Context, pool *pgxpool.Pool, name string, cidrs, gateways []string) error {
+	if cidrs == nil {
+		cidrs = []string{}
+	}
+	if gateways == nil {
+		gateways = []string{}
+	}
+	_, err := pool.Exec(ctx, `
+		INSERT INTO runner_networks (name, cidrs, gateways, recorded_at)
+		VALUES ($1, $2, $3, now())
+		ON CONFLICT (name) DO UPDATE
+		SET cidrs = EXCLUDED.cidrs, gateways = EXCLUDED.gateways, recorded_at = now()
+	`, name, cidrs, gateways)
+	if err != nil {
+		return fmt.Errorf("record runner network ranges: %w", err)
+	}
+	return nil
 }
 
 // logline writes a prefixed informational line directly to logWriter so it

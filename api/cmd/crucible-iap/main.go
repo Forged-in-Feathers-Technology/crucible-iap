@@ -160,6 +160,13 @@ func runWorker() {
 		os.Exit(1)
 	}
 
+	// The API reads this record to stop trusting forwarding headers from run
+	// containers; without it that exclusion cannot work, so do not start.
+	if err := r.RecordNetworkRanges(context.Background(), pool); err != nil {
+		slog.Error("worker: record runner network ranges", "err", err)
+		os.Exit(1)
+	}
+
 	v, err := vault.LoadOrCreate(context.Background(), pool, cfg.SecretKey)
 	if err != nil {
 		slog.Error("failed to initialise vault", "err", err)

@@ -65,12 +65,17 @@ type Server struct {
 	storage       *storage.Client
 	policyHandler *policies.Handler
 	updater       *updater.Checker
+	realIP        *realIPExtractor
 	startTime     time.Time
 }
 
 func New(cfg *config.Config, pool *pgxpool.Pool, store *storage.Client, q *queue.Client, v *vault.Vault, n *notify.Notifier, oidc *oidcprovider.Provider) *Server {
 	e := echo.New()
 	e.HideBanner = true
+	// Must be set before the first e.Use: the global rate limiter and every
+	// audit call read the client address through c.RealIP().
+	realIP := newRealIP(cfg)
+	e.IPExtractor = realIP.extract
 
 	// Standardise all error responses to {"error": "..."} so the UI client
 	// can reliably extract the message (Echo's default uses "message").
@@ -118,10 +123,19 @@ func New(cfg *config.Config, pool *pgxpool.Pool, store *storage.Client, q *queue
 		storage:       store,
 		policyHandler: policyHandler,
 		updater:       updater.New(version),
+		realIP:        realIP,
 		startTime:     time.Now(),
 	}
 	s.registerRoutes(store, q, policyHandler, v, n, oidc)
 	return s
+}
+
+// newRateLimiter builds a per-client-IP token bucket limiter. Clients are keyed
+// by c.RealIP(), so the limiter is only as accurate as Echo.IPExtractor.
+func newRateLimiter(rps rate.Limit, burst int) echo.MiddlewareFunc {
+	return middleware.RateLimiter(middleware.NewRateLimiterMemoryStoreWithConfig(
+		middleware.RateLimiterMemoryStoreConfig{Rate: rps, Burst: burst, ExpiresIn: 3 * time.Minute},
+	))
 }
 
 func (s *Server) registerRoutes(store *storage.Client, q *queue.Client, policyHandler *policies.Handler, v *vault.Vault, n *notify.Notifier, oidc *oidcprovider.Provider) {
@@ -213,16 +227,11 @@ func (s *Server) registerPublicRoutes(
 	e.GET("/metrics", metrics.Handler())
 	e.GET("/auth/config", authHandler.GetAuthConfig)
 
-	newRL := func(rps rate.Limit, burst int) echo.MiddlewareFunc {
-		return middleware.RateLimiter(middleware.NewRateLimiterMemoryStoreWithConfig(
-			middleware.RateLimiterMemoryStoreConfig{Rate: rps, Burst: burst, ExpiresIn: 3 * time.Minute},
-		))
-	}
 	// Tight per-IP limit on local (password) login — the primary credential-stuffing target.
-	localAuthRL := newRL(10.0/60, 5)
+	localAuthRL := newRateLimiter(10.0/60, 5)
 	// Moderate per-IP limit on token refresh and OAuth callback — these exchange
 	// bearer tokens / OAuth codes, so brute-force is a real concern at 200 req/s.
-	authTokenRL := newRL(20.0/60, 5)
+	authTokenRL := newRateLimiter(20.0/60, 5)
 	e.GET("/auth/login", authHandler.Login)
 	e.GET("/auth/callback", authHandler.Callback, authTokenRL)
 	e.POST("/auth/local", authHandler.LocalLogin, localAuthRL)
@@ -640,6 +649,11 @@ func (s *Server) Start(ctx context.Context) error {
 	if err := s.policyHandler.Init(ctx); err != nil {
 		slog.Warn("failed to initialise policy engine", "err", err)
 	}
+
+	// Run containers must be known before the first request is served, so the
+	// first load is synchronous; the refresher then picks up network changes.
+	s.realIP.load(ctx, s.pool)
+	go s.realIP.run(ctx, s.pool, 30*time.Second)
 
 	metrics.PollQueueDepth(ctx, s.pool)
 	s.updater.Start(ctx)

@@ -351,6 +351,7 @@ Save the following as `crucible-api-task.json`. The `secrets` block pulls values
       "environment": [
         { "name": "CRUCIBLE_ENV",       "value": "production" },
         { "name": "CRUCIBLE_BASE_URL",  "value": "https://crucible.example.com" },
+        { "name": "TRUSTED_PROXIES",    "value": "<alb-subnet-cidr-1>,<alb-subnet-cidr-2>" },
         { "name": "MINIO_ENDPOINT",     "value": "s3.<region>.amazonaws.com" },
         { "name": "MINIO_USE_SSL",      "value": "true" },
         { "name": "MINIO_BUCKET_RUNS",     "value": "crucible-runs" },
@@ -646,6 +647,21 @@ aws elbv2 describe-load-balancers \
 ```
 
 Create a CNAME (or alias A record if using Route 53) pointing `crucible.example.com` to the ALB DNS name.
+
+### Client IP behind the ALB
+
+Crucible reads the client address from `X-Forwarded-For`, which the ALB sets. Checked against the AWS documentation ([HTTP headers and Application Load Balancers](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/x-forwarded-headers.html)):
+
+- The ALB attribute `routing.http.xff_header_processing.mode` defaults to `append`: the ALB adds the address of the client that connected to it to the end of any `X-Forwarded-For` the client sent (`X-Forwarded-For: <what the client sent>, <client IP>`). Crucible reads the header from the right, so the appended client address wins over anything the client forged. Leave the mode at `append`. `preserve` passes the header through untouched and `remove` deletes it, and either one makes the audit log wrong.
+- AWS notes that the entries are trustworthy only when added by systems that are properly secured within the network. Keep the API reachable only through the ALB (the API security group allows port 8080 from the ALB security group only, as configured above).
+- Leave `routing.http.xff_client_port.enabled` off: with it on, the header carries `ip:port` entries.
+- The ALB has one node address per enabled Availability Zone, taken from the subnets you attach it to ([Subnets for your Application Load Balancer](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-subnets.html)).
+
+Set `TRUSTED_PROXIES` on the API task to the CIDRs of the subnets the ALB is attached to (the `TRUSTED_PROXIES` entry in the task definition above). The default, unset, would also trust every other private address in the VPC, such as the worker instance and any other task. With the list set, only the ALB's subnets can vouch for a forwarded address. Do not put the worker's subnet in the list unless the ALB shares it.
+
+The worker reaches the API through the same ALB, and run containers on the worker are excluded from header trust by the runner network exclusion described in the [operator guide](../operator-guide.md#client-ip-and-trusted-proxies).
+
+After deploying, log in from another machine and check that the **Audit log** row shows that machine's public address, not an address from your VPC.
 
 ---
 

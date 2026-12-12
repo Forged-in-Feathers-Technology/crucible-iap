@@ -179,3 +179,82 @@ func TestLoadHistory_EqualTimestampsHigherSerialWins(t *testing.T) {
 		t.Fatalf("unexpected history %+v", h)
 	}
 }
+
+func TestCheck_PurgedHistoryPasses(t *testing.T) {
+	now := time.Now()
+	h := History{Versions: 3, LastSerial: 3, LastAt: now, PurgedAt: &now}
+	if err := h.Check(); err != nil {
+		t.Fatalf("an audited purge must permit empty state, got %v", err)
+	}
+}
+
+func TestCheck_UnpurgedHistoryFails(t *testing.T) {
+	h := History{Versions: 3, LastSerial: 3, LastAt: time.Now()}
+	var me *MissingStateError
+	if err := h.Check(); !errors.As(err, &me) {
+		t.Fatalf("want *MissingStateError, got %v", err)
+	}
+}
+
+func TestMarkPurged_ReturnsOrgAndSetsMarker(t *testing.T) {
+	pool := testutil.Pool(t)
+	orgID := testutil.InsertOrg(t, pool)
+	stackID := testutil.InsertStack(t, pool, orgID)
+	seedVersions(t, pool, stackID, map[int64]time.Time{1: time.Now().Add(-time.Hour)})
+
+	got, err := MarkPurged(context.Background(), pool, stackID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != orgID {
+		t.Fatalf("want org %s, got %s", orgID, got)
+	}
+	h, err := LoadHistory(context.Background(), pool, stackID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.PurgedAt == nil || h.Versions != 1 {
+		t.Fatalf("marker set and history kept expected, got %+v", h)
+	}
+	if h.Check() != nil {
+		t.Fatal("purged stack must permit empty state")
+	}
+}
+
+func TestClearPurgeMarker_ReArmsGuard(t *testing.T) {
+	pool := testutil.Pool(t)
+	stackID := testutil.InsertStack(t, pool, testutil.InsertOrg(t, pool))
+	seedVersions(t, pool, stackID, map[int64]time.Time{1: time.Now().Add(-time.Hour)})
+	ctx := context.Background()
+	if _, err := MarkPurged(ctx, pool, stackID); err != nil {
+		t.Fatal(err)
+	}
+	if err := ClearPurgeMarker(ctx, pool, stackID); err != nil {
+		t.Fatal(err)
+	}
+	h, err := LoadHistory(ctx, pool, stackID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Check() == nil {
+		t.Fatal("a write after a purge must re-arm the guard")
+	}
+}
+
+func TestCheck_SnapshotAfterPurgeStaysDisarmed(t *testing.T) {
+	pool := testutil.Pool(t)
+	stackID := testutil.InsertStack(t, pool, testutil.InsertOrg(t, pool))
+	ctx := context.Background()
+	if _, err := MarkPurged(ctx, pool, stackID); err != nil {
+		t.Fatal(err)
+	}
+	// An earlier write's async snapshot lands after the purge.
+	seedVersions(t, pool, stackID, map[int64]time.Time{4: time.Now().Add(time.Minute)})
+	h, err := LoadHistory(ctx, pool, stackID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Versions != 1 || h.Check() != nil {
+		t.Fatalf("a late snapshot must not re-arm the guard, got %+v / %v", h, h.Check())
+	}
+}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
+	"github.com/ponack/crucible-iap/internal/auth"
 	"github.com/ponack/crucible-iap/internal/statebackend"
 	"github.com/ponack/crucible-iap/internal/testutil"
 )
@@ -123,5 +124,29 @@ func TestGet_NewStackReturns204(t *testing.T) {
 	c.SetParamValues(stackID)
 	if err := h.Get(c); err != nil || rec.Code != http.StatusNoContent {
 		t.Fatalf("want 204, got %d, %v", rec.Code, err)
+	}
+}
+
+func TestPurgeActor_Runner(t *testing.T) {
+	c := echo.New().NewContext(httptest.NewRequest(http.MethodDelete, "/", nil), httptest.NewRecorder())
+	c.Set(auth.StateActorTypeKey, "runner")
+	if typ, id := purgeActor(c); typ != "runner" || id != "" {
+		t.Fatalf("got %q, %q", typ, id)
+	}
+}
+
+func TestPurgeActor_StackToken(t *testing.T) {
+	c := echo.New().NewContext(httptest.NewRequest(http.MethodDelete, "/", nil), httptest.NewRecorder())
+	c.Set(auth.StateActorTypeKey, "stack_token")
+	c.Set(auth.StateActorIDKey, "tok-1")
+	if typ, id := purgeActor(c); typ != "stack_token" || id != "tok-1" {
+		t.Fatalf("got %q, %q", typ, id)
+	}
+}
+
+func TestPurgeActor_FallbackWithoutMiddleware(t *testing.T) {
+	c := echo.New().NewContext(httptest.NewRequest(http.MethodDelete, "/", nil), httptest.NewRecorder())
+	if typ, id := purgeActor(c); typ != "state_credential" || id != "" {
+		t.Fatalf("got %q, %q", typ, id)
 	}
 }

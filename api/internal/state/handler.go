@@ -20,6 +20,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/minio/minio-go/v7"
 	"github.com/ponack/crucible-iap/internal/audit"
+	"github.com/ponack/crucible-iap/internal/auth"
 	"github.com/ponack/crucible-iap/internal/statebackend"
 	"github.com/ponack/crucible-iap/internal/storage"
 	"github.com/ponack/crucible-iap/internal/vault"
@@ -199,21 +200,41 @@ func (h *Handler) Update(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 
-	if b, err := h.resolveBackend(ctx, stackID); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-	} else if b != nil {
-		if err := b.PutState(ctx, stackID, body); err != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-		}
-		go h.snapshotVersion(context.Background(), stackID, body)
-		return c.NoContent(http.StatusOK)
+	if err := h.putState(ctx, stackID, body); err != nil {
+		slog.Error("state: write failed", "stack_id", stackID, "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to write state")
 	}
-
-	if err := h.storage.PutState(ctx, stackID, bytes.NewReader(body), int64(len(body))); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	// A real write ends any audited purge: the guard is armed again.
+	if err := statebackend.ClearPurgeMarker(ctx, h.pool, stackID); err != nil {
+		slog.Error("state: clear purge marker failed", "stack_id", stackID, "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to record state write")
 	}
 	go h.snapshotVersion(context.Background(), stackID, body)
 	return c.NoContent(http.StatusOK)
+}
+
+// putState writes the state object to the stack's external backend, or MinIO.
+func (h *Handler) putState(ctx context.Context, stackID string, body []byte) error {
+	b, err := h.resolveBackend(ctx, stackID)
+	if err != nil {
+		return err
+	}
+	if b != nil {
+		return b.PutState(ctx, stackID, body)
+	}
+	return h.storage.PutState(ctx, stackID, bytes.NewReader(body), int64(len(body)))
+}
+
+// deleteState removes the state object and reports which backend held it.
+func (h *Handler) deleteState(ctx context.Context, stackID string) (backend string, err error) {
+	b, err := h.resolveBackend(ctx, stackID)
+	if err != nil {
+		return "", err
+	}
+	if b != nil {
+		return "external", b.DeleteState(ctx, stackID)
+	}
+	return "minio", h.storage.DeleteState(ctx, stackID)
 }
 
 // snapshotVersion writes a versioned copy of the state to MinIO and records
@@ -262,23 +283,51 @@ func (h *Handler) snapshotVersion(ctx context.Context, stackID string, body []by
 	}
 }
 
-// DELETE /api/v1/state/:stackID — purge state
+// purgeActor attributes a state purge to the credential BasicAuthMiddleware
+// accepted: a runner job or a stack token (with its id).
+func purgeActor(c echo.Context) (actorType, actorID string) {
+	t, _ := c.Get(auth.StateActorTypeKey).(string)
+	if t == "" {
+		return "state_credential", ""
+	}
+	id, _ := c.Get(auth.StateActorIDKey).(string)
+	return t, id
+}
+
+// DELETE /api/v1/state/:stackID — purge state.
+//
+// The purge is audited (D-07): the marker is written only after the object
+// delete succeeded, so a failed delete never permits empty state, and a failed
+// marker write leaves reads failing closed (409) until the delete is retried.
 func (h *Handler) Delete(c echo.Context) error {
 	stackID := c.Param("stackID")
 	ctx := c.Request().Context()
 
-	if b, err := h.resolveBackend(ctx, stackID); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-	} else if b != nil {
-		if err := b.DeleteState(ctx, stackID); err != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-		}
-		return c.NoContent(http.StatusOK)
+	backend, err := h.deleteState(ctx, stackID)
+	if err != nil {
+		slog.Error("state: delete failed", "stack_id", stackID, "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to delete state")
 	}
 
-	if err := h.storage.DeleteState(ctx, stackID); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	orgID, err := statebackend.MarkPurged(ctx, h.pool, stackID)
+	if err != nil {
+		slog.Error("state: purge marker failed", "stack_id", stackID, "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError,
+			"state deleted but the purge was not recorded; retry the delete")
 	}
+
+	actorType, actorID := purgeActor(c)
+	auditCtx, _ := json.Marshal(map[string]string{"backend": backend})
+	audit.Record(ctx, h.pool, audit.Event{
+		ActorID:      actorID,
+		ActorType:    actorType,
+		Action:       "state.purged",
+		ResourceType: "stack",
+		ResourceID:   stackID,
+		OrgID:        orgID,
+		IPAddress:    c.RealIP(),
+		Context:      auditCtx,
+	})
 	return c.NoContent(http.StatusOK)
 }
 

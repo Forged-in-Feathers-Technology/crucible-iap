@@ -50,12 +50,17 @@ type History struct {
 	Versions   int
 	LastSerial int64
 	LastAt     time.Time
+	// PurgedAt is when an audited purge last emptied the state, or nil. While
+	// set, empty state is the expected answer.
+	PurgedAt *time.Time
 }
 
-// Check returns nil when empty state is acceptable (no recorded versions) and
-// a *MissingStateError otherwise.
+// Check returns nil when empty state is acceptable (no recorded versions, or an
+// audited purge) and a *MissingStateError otherwise. A version recorded after
+// the purge (an earlier write's async snapshot landing late) does not re-arm
+// the guard: only ClearPurgeMarker, called by a real state write, does.
 func (h History) Check() error {
-	if h.Versions == 0 {
+	if h.Versions == 0 || h.PurgedAt != nil {
 		return nil
 	}
 	return &MissingStateError{Versions: h.Versions, LastSerial: h.LastSerial, LastAt: h.LastAt}
@@ -75,13 +80,40 @@ func LoadHistory(ctx context.Context, pool *pgxpool.Pool, stackID string) (Histo
 		ORDER BY created_at DESC, serial DESC
 		LIMIT 1
 	`, stackID).Scan(&h.Versions, &h.LastSerial, &h.LastAt)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return History{}, nil
-		}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return History{}, fmt.Errorf("load state history: %w", err)
 	}
+	// A missing stack row means no marker.
+	err = pool.QueryRow(ctx, `SELECT state_purged_at FROM stacks WHERE id = $1`, stackID).Scan(&h.PurgedAt)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return History{}, fmt.Errorf("load state purge marker: %w", err)
+	}
 	return h, nil
+}
+
+// MarkPurged records a deliberate purge of the stack's state and returns the
+// stack's org id for the audit event. Call it only after the state object was
+// deleted: if it fails, reads keep failing closed (409) until the delete is
+// retried. state_versions rows are left alone so history stays visible.
+func MarkPurged(ctx context.Context, pool *pgxpool.Pool, stackID string) (orgID string, err error) {
+	err = pool.QueryRow(ctx, `
+		UPDATE stacks SET state_purged_at = now() WHERE id = $1 RETURNING org_id
+	`, stackID).Scan(&orgID)
+	if err != nil {
+		return "", fmt.Errorf("mark state purged: %w", err)
+	}
+	return orgID, nil
+}
+
+// ClearPurgeMarker re-arms the guard after a successful state write.
+func ClearPurgeMarker(ctx context.Context, pool *pgxpool.Pool, stackID string) error {
+	_, err := pool.Exec(ctx, `
+		UPDATE stacks SET state_purged_at = NULL WHERE id = $1 AND state_purged_at IS NOT NULL
+	`, stackID)
+	if err != nil {
+		return fmt.Errorf("clear state purge marker: %w", err)
+	}
+	return nil
 }
 
 // Fetcher returns the raw state object for a stack, or ErrNotFound when no

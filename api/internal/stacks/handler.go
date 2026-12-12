@@ -21,6 +21,7 @@ import (
 	"github.com/ponack/crucible-iap/internal/pagination"
 	"github.com/ponack/crucible-iap/internal/tags"
 	"github.com/ponack/crucible-iap/internal/tokenauth"
+	"github.com/ponack/crucible-iap/internal/toolversion"
 	vaultpkg "github.com/ponack/crucible-iap/internal/vault"
 	"github.com/robfig/cron/v3"
 )
@@ -99,6 +100,9 @@ type StackRef struct {
 type Stack struct {
 	// Warning is an advisory notice computed per request and never stored.
 	Warning              string     `json:"warning,omitempty"`
+	// ToolVersionError is an advisory naming an invalid saved tool_version,
+	// computed per request and never stored.
+	ToolVersionError     string     `json:"tool_version_error,omitempty"`
 	ID                   string     `json:"id"`
 	OrgID                string     `json:"org_id"`
 	Slug                 string     `json:"slug"`
@@ -435,12 +439,16 @@ func (h *Handler) Create(c echo.Context) error {
 		DriftDetection     bool    `json:"drift_detection"`
 		AutoRemediateDrift bool    `json:"auto_remediate_drift"`
 		ProjectID          *string `json:"project_id"`
+		ToolVersion        string  `json:"tool_version"`
 	}
 	if err := c.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 	if req.Name == "" || req.RepoURL == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "name and repo_url are required")
+	}
+	if err := toolversion.Validate(req.ToolVersion); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 	if req.Tool == "" {
 		req.Tool = "opentofu"
@@ -464,14 +472,15 @@ func (h *Handler) Create(c echo.Context) error {
 	err = h.pool.QueryRow(c.Request().Context(), `
 		INSERT INTO stacks
 		  (org_id, slug, name, description, tool, repo_url, repo_branch,
-		   project_root, auto_apply, drift_detection, auto_remediate_drift, created_by, webhook_secret, project_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-		RETURNING id, org_id, slug, name, COALESCE(description,''), tool,
+		   project_root, auto_apply, drift_detection, auto_remediate_drift, created_by, webhook_secret, project_id,
+		   tool_version)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+		RETURNING id, org_id, slug, name, COALESCE(description,''), tool, COALESCE(tool_version,''),
 		          repo_url, repo_branch, project_root, auto_apply, drift_detection,
 		          auto_remediate_drift, webhook_secret, project_id, created_at, updated_at
 	`, orgID, req.Slug, req.Name, req.Description, req.Tool, req.RepoURL,
-		req.RepoBranch, req.ProjectRoot, req.AutoApply, req.DriftDetection, req.AutoRemediateDrift, userID, secret, req.ProjectID).
-		Scan(&s.ID, &s.OrgID, &s.Slug, &s.Name, &s.Description, &s.Tool,
+		req.RepoBranch, req.ProjectRoot, req.AutoApply, req.DriftDetection, req.AutoRemediateDrift, userID, secret, req.ProjectID, req.ToolVersion).
+		Scan(&s.ID, &s.OrgID, &s.Slug, &s.Name, &s.Description, &s.Tool, &s.ToolVersion,
 			&s.RepoURL, &s.RepoBranch, &s.ProjectRoot, &s.AutoApply, &s.DriftDetection,
 			&s.AutoRemediateDrift, &s.WebhookSecret, &s.ProjectID, &s.CreatedAt, &s.UpdatedAt)
 	if err != nil {
@@ -615,6 +624,7 @@ type updateStackReq struct {
 	SkipCommitMessagePatterns *[]string `json:"skip_commit_message_patterns"`
 	SkipActors          *[]string `json:"skip_actors"`
 	ApprovalChain       *json.RawMessage `json:"approval_chain"` // nil = unchanged; "null" or `[]` = clear
+	ToolVersion         *string `json:"tool_version"`           // empty string clears (runs use the baked version)
 }
 
 // buildSets returns the SET column names and argument values for a PATCH query.
@@ -645,6 +655,7 @@ func (r *updateStackReq) buildSets() (sets []string, args []any, err error) {
 		{"post_plan_hook", r.PostPlanHook},
 		{"pre_apply_hook", r.PreApplyHook},
 		{"post_apply_hook", r.PostApplyHook},
+		{"tool_version", r.ToolVersion},
 	}
 	for _, f := range strFields {
 		if f.v != nil {
@@ -887,6 +898,12 @@ func (h *Handler) Update(c echo.Context) error {
 
 	if req.ApprovalChain != nil {
 		if err := validateApprovalChain(c.Request().Context(), h.pool, orgID, *req.ApprovalChain); err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
+	}
+
+	if req.ToolVersion != nil {
+		if err := toolversion.Validate(*req.ToolVersion); err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
 	}

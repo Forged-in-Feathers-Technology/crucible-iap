@@ -21,6 +21,7 @@ import (
 	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ponack/crucible-iap/internal/config"
+	"github.com/ponack/crucible-iap/internal/toolversion"
 )
 
 // JobSpec defines what the runner needs to execute.
@@ -211,6 +212,12 @@ func runEnv(spec JobSpec) []string {
 // Execute spawns an ephemeral container for the given job and streams logs to w.
 // The container is automatically removed on exit (--rm equivalent).
 func (r *Runner) Execute(ctx context.Context, spec JobSpec, logWriter io.Writer) error {
+	if err := toolversion.Validate(spec.ToolVersion); err != nil {
+		// %q keeps control characters out of the run log. The value is reported,
+		// never fixed: legacy rows and agents are not rewritten (SEC-06).
+		logline(logWriter, "ERROR: invalid tool_version %q: fix or clear tool_version on the stack", spec.ToolVersion)
+		return fmt.Errorf("invalid tool_version %q: %w", spec.ToolVersion, err)
+	}
 	image := spec.RunnerImage
 	if image == "" {
 		image = r.cfg.RunnerDefaultImage

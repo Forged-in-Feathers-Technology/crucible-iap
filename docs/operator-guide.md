@@ -222,6 +222,43 @@ This is transparent to stacks — no configuration is required. The first run fo
 
 Cached providers are keyed by `provider-cache/<hostname>/<namespace>/<type>/<version>/<os>_<arch>/`. Entries are never automatically evicted — delete objects from MinIO manually if you need to force a fresh download.
 
+### Tool versions and checksum verification
+
+Every tool binary the runner uses is checked against a SHA-256 value before it runs.
+
+**Baked versions.** The runner image ships these versions, each pinned by SHA-256 in `runner/Dockerfile` (`amd64` only for now). A wrong pin, or a version bumped without its pin, fails the image build at the `sha256sum -c` step, so no image can contain an unchecked binary.
+
+| Tool | Baked version |
+|------|---------------|
+| OpenTofu | 1.9.0 |
+| Terraform | 1.10.5 |
+| Terragrunt | 0.72.1 |
+| Pulumi | 3.154.0 |
+| Infracost | 0.10.40 |
+| Ansible | 11.2.0 |
+
+**Per-stack versions.** A stack can set `tool_version` as `MAJOR.MINOR.PATCH` with an optional pre-release suffix (for example `1.8.8` or `1.10.0-rc1`), without a leading `v`. An empty value means the baked version. Only OpenTofu, Terraform and Terragrunt can switch versions per stack. A version equal to the baked one uses the baked binary with no download. External agents always use the versions baked into their image.
+
+**Run-time verification.** For any other version the runner downloads the binary first, then fetches the vendor's checksum file from the same release, finds the line for the exact filename and compares SHA-256. The run stops with one line when:
+
+| Failure line | Cause |
+|--------------|-------|
+| `failed to download <tool> v<version>` | the release or the binary does not exist, or the download failed |
+| `no checksum file is published for <tool> v<version>` | the release has no checksum file (the binary alone is not trusted) |
+| `checksum file for <tool> v<version> could not be fetched (HTTP <code>)` | the checksum file could not be reached: network error (`000`), rate limit, or any status other than 200 |
+| `checksum file has no entry for <filename>` | the file exists but has no line for this exact filename (or only conflicting duplicates, reported as `conflicting hashes`) |
+| `checksum mismatch for <filename>` | the download does not match the published value |
+
+Every line ends with the remedy: clear this stack's `tool_version` to use the baked version, or choose a version that publishes checksums. Old releases are the usual cause; for example Terragrunt v0.18.0 ships the binary but no checksum file, so a stack set to `0.18.0` fails with `no checksum file is published for terragrunt v0.18.0`.
+
+A failed verification never falls back to the baked binary or to any other version, and there is no setting that turns verification off or changes where tools are downloaded from. This is deliberate.
+
+**What this proves.** The checksum file comes from the same release origin as the binary, so the check proves the download is intact and is the file the vendor published. It does not prove who published it; signature checks are not part of this release.
+
+**Bumping a baked version (maintainers).** Take the new hash from the vendor's published checksum file and compare it with an independent `sha256sum` of the file you downloaded. Update the `*_VERSION` and `*_SHA256_AMD64` build args together in `runner/Dockerfile`, then rebuild the image.
+
+**Ansible install.** Ansible is installed from the hash-locked `runner/requirements-ansible.txt` with `pip3 install --require-hashes --only-binary=:all:`, so a changed or substituted package fails the image build and no source package build script runs. Ansible stacks always use the baked version; switching the Ansible version at run time is not supported. Maintainers regenerate the file with `uv pip compile <file containing only ansible==VERSION> --generate-hashes --python-platform x86_64-unknown-linux-musl --python-version 3.12 --no-header --exclude-newer "$(date -u -d '14 days ago' +%Y-%m-%d)" -o runner/requirements-ansible.txt`. The 14-day cutoff keeps a freshly published, possibly compromised release out of the lock. Then update `ARG ANSIBLE_VERSION` in `runner/Dockerfile` to the same version, and check each package name and version on PyPI before committing.
+
 ### Custom run hooks
 
 Each stack supports four optional bash lifecycle hooks, configured in **Stacks** → *stack name* → **Edit** → **Run hooks**:

@@ -11,11 +11,11 @@ import (
 	"log/slog"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/client"
 	"github.com/docker/docker/pkg/stdcopy"
@@ -79,6 +79,14 @@ type JobSpec struct {
 type Runner struct {
 	docker *client.Client
 	cfg    *config.Config
+
+	// Image refresh state (image.go). The maps are created lazily under imgMu.
+	images       imageAPI
+	now          func() time.Time
+	imgMu        sync.Mutex
+	imgLocks     map[string]*sync.Mutex
+	pulledAt     map[string]time.Time
+	pullFailedAt map[string]time.Time
 }
 
 func New(cfg *config.Config) (*Runner, error) {
@@ -86,8 +94,12 @@ func New(cfg *config.Config) (*Runner, error) {
 	if err != nil {
 		return nil, fmt.Errorf("connect to docker: %w", err)
 	}
-	r := &Runner{docker: docker, cfg: cfg}
+	r := &Runner{docker: docker, cfg: cfg, images: docker, now: time.Now}
 	r.validateNetwork(context.Background())
+	// Refresh the default runner image in the background so an upgrade
+	// (docker compose pull && up -d restarts this process) picks up the new
+	// image without the registry being a start-up dependency.
+	go r.startupRefresh(context.Background(), cfg.RunnerDefaultImage)
 	return r, nil
 }
 
@@ -214,11 +226,10 @@ func (r *Runner) Execute(ctx context.Context, spec JobSpec, logWriter io.Writer)
 		}(),
 		r.cfg.RunnerNetwork,
 	)
-	// Auto-pull image if not present locally — so operators never need to
-	// manually docker pull before first use.
-	if err := r.ensureImage(ctx, image, logWriter); err != nil {
-		logline(logWriter, "ERROR: failed to pull image %q: %v", image, err)
-		return fmt.Errorf("pull image: %w", err)
+	// Pull a missing or stale mutable image and enforce the runner contract.
+	if err := r.prepareImage(ctx, image, spec.RunnerImage == "", logWriter); err != nil {
+		logline(logWriter, "ERROR: %v", err)
+		return fmt.Errorf("prepare image: %w", err)
 	}
 
 	logline(logWriter, "--- spawning container %s ---", containerName)
@@ -390,34 +401,6 @@ func (r *Runner) streamAndWait(ctx context.Context, containerID, runID string, t
 		}
 		return fmt.Errorf("run timed out after %d minutes", timeoutMins)
 	}
-	return nil
-}
-
-// ensureImage pulls the image if it is not already present on the Docker host.
-// Logs progress so the user can see what's happening during a cold start.
-func (r *Runner) ensureImage(ctx context.Context, img string, logWriter io.Writer) error {
-	// Check if image already exists locally.
-	images, err := r.docker.ImageList(ctx, image.ListOptions{
-		Filters: filters.NewArgs(filters.Arg("reference", img)),
-	})
-	if err != nil {
-		return fmt.Errorf("list images: %w", err)
-	}
-	if len(images) > 0 {
-		return nil // already present
-	}
-
-	logline(logWriter, "image not found locally — pulling %s (first run may take a moment)", img)
-	rc, err := r.docker.ImagePull(ctx, img, image.PullOptions{})
-	if err != nil {
-		return err
-	}
-	defer rc.Close()
-	// Drain pull output (progress layers) — discard, we just need it to complete.
-	if _, err := io.Copy(io.Discard, rc); err != nil {
-		return fmt.Errorf("pull stream: %w", err)
-	}
-	logline(logWriter, "image pulled successfully")
 	return nil
 }
 

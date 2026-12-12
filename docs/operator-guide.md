@@ -218,7 +218,7 @@ The following are managed via **Settings → Runner** and **Settings → Retenti
 
 Crucible caches OpenTofu/Terraform provider binaries in the artifacts bucket. Before `init`, the runner restores the org's cached providers into the workspace. After a successful `init`, any newly downloaded providers are uploaded back to the cache.
 
-This is transparent to stacks, with no configuration required. The first run for a given provider version in an org downloads from the registry; later runs in that org skip the download.
+This is transparent to stacks, with no configuration required. The first run for a given provider version in an org downloads from the registry; later runs in that org skip the download when the stack repository commits its `.terraform.lock.hcl` (OpenTofu and Terraform only take a cached provider that a lock file lets them verify; without one they fetch from the registry again, and the cache still fills).
 
 **Layout.** Entries are stored per org under `provider-cache/<orgID>/<hostname>/<namespace>/<type>/<version>/<os>_<arch>/`. The org always comes from the run's job token (the token names the stack, the stack belongs to one org); nothing the run sends, such as a path, query string or header, can select another org. A run can list, read and overwrite only its own org's entries, so one org cannot plant a provider binary that another org's runs then execute.
 

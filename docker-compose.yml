@@ -69,6 +69,8 @@ services:
       # URL baked into runner jobs so containers reach the API directly,
       # bypassing any external reverse proxy.
       RUNNER_API_URL: "${RUNNER_API_URL:-http://crucible-api:8080}"
+      # Proxies whose X-Forwarded-For is trusted for the client IP; empty = private ranges.
+      TRUSTED_PROXIES: "${TRUSTED_PROXIES:-}"
     healthcheck:
       test: ["CMD", "/crucible-iap", "health"]
       interval: 30s

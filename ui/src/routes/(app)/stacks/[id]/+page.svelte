@@ -2,7 +2,7 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
-	import { stacks, runs, integrations, varSets, deps, stackMembers, org, orgTags, cloudOIDC, stackTemplates, workerPools, githubApp, projects, analyticsApi, type Stack, type Run, type StackToken, type StackEnvVar, type Integration, type StateBackendProvider, type S3StateBackendConfig, type GCSStateBackendConfig, type AzureStateBackendConfig, type RemoteStateSource, type WebhookDelivery, type VarSet, type StackVarSetRef, type StateResource, type StateVersion, type StateDiff, type PlanDiff, type StackDep, type StackMember, type OrgMember, type CloudOIDCConfig, type OutgoingWebhook, type OutgoingWebhookDelivery, type StackTemplate, type WorkerPool, type Tag, type GitHubAppView, type Project, type CostPoint } from '$lib/api/client';
+	import { stacks, runs, integrations, varSets, deps, stackMembers, org, orgTags, cloudOIDC, stackTemplates, workerPools, githubApp, projects, analyticsApi, RESTORE_DOC_URL, type Stack, type Run, type StackToken, type StackEnvVar, type Integration, type StateBackendProvider, type S3StateBackendConfig, type GCSStateBackendConfig, type AzureStateBackendConfig, type RemoteStateSource, type WebhookDelivery, type VarSet, type StackVarSetRef, type StateResource, type StateVersion, type StateDiff, type PlanDiff, type StackDep, type StackMember, type OrgMember, type CloudOIDCConfig, type OutgoingWebhook, type OutgoingWebhookDelivery, type StackTemplate, type WorkerPool, type Tag, type GitHubAppView, type Project, type CostPoint } from '$lib/api/client';
 	import { triggerBadge } from '$lib/trigger';
 	import { auth } from '$lib/stores/auth.svelte';
 	import DepGraph from '$lib/components/DepGraph.svelte';
@@ -278,7 +278,7 @@
 
 	// Resource explorer
 	let stateResources = $state<StateResource[]>([]);
-	let stateLoadError = $state(false);
+	let stateLoadError = $state<string | null>(null);
 	let resourceFilter = $state('');
 
 	// State version history
@@ -338,6 +338,7 @@
 	let stateBackendProvider = $state<StateBackendProvider | ''>('');
 	let savingStateBackend = $state(false);
 	let stateBackendSaved = $state(false);
+	let stateBackendWarning = $state('');
 	let removingStateBackend = $state(false);
 	let s3Cfg = $state<S3StateBackendConfig>({ region: '', bucket: '' });
 	let gcsCfg = $state<GCSStateBackendConfig>({ bucket: '', service_account_json: '' });
@@ -453,10 +454,13 @@
 			loadingDeliveries = false;
 		}
 
-		// Load state resources and version history independently — no state yet is normal.
+		// Load state resources and version history independently. An empty list is
+		// normal only for a new stack; a stack with history but no state object
+		// answers 409 "state missing: ...", which is shown instead of an empty list.
+		stateLoadError = null;
 		stacks.state.resources(stackID).then(r => (stateResources = r)).catch((e) => {
 			console.error('state.resources', e);
-			stateLoadError = true;
+			stateLoadError = (e as Error).message || 'unknown error';
 		});
 		stacks.state.versions(stackID).then(r => (stateVersions = r)).catch((e) => console.error('state.versions', e));
 
@@ -998,12 +1002,14 @@
 		if (!stateBackendProvider) return;
 		savingStateBackend = true;
 		stateBackendSaved = false;
+		stateBackendWarning = '';
 		try {
 			let cfg: S3StateBackendConfig | GCSStateBackendConfig | AzureStateBackendConfig;
 			if (stateBackendProvider === 's3') cfg = s3Cfg;
 			else if (stateBackendProvider === 'gcs') cfg = gcsCfg;
 			else cfg = azureCfg;
-			await stacks.stateBackend.upsert(stackID, stateBackendProvider, cfg);
+			const saved = await stacks.stateBackend.upsert(stackID, stateBackendProvider, cfg);
+			stateBackendWarning = saved?.warning ?? '';
 			stateBackendSaved = true;
 			stack = await stacks.get(stackID);
 		} catch (err) {
@@ -1285,10 +1291,12 @@
 	}
 
 	async function removeStateBackend() {
-		if (!confirm('Remove the external state backend? Terraform state will fall back to the built-in MinIO store.')) return;
+		if (!confirm('Remove the external state backend? Runs will then read state from the built-in MinIO store, so copy the current state there first or runs will stop with "state missing".')) return;
 		removingStateBackend = true;
+		stateBackendWarning = '';
 		try {
-			await stacks.stateBackend.delete(stackID);
+			const removed = await stacks.stateBackend.delete(stackID);
+			stateBackendWarning = removed?.warning ?? '';
 			stateBackendProvider = '';
 			s3Cfg = { region: '', bucket: '' };
 			gcsCfg = { bucket: '', service_account_json: '' };
@@ -2044,9 +2052,9 @@
 		<div class="flex items-center justify-between">
 			<h2 class="text-sm font-medium text-zinc-400 uppercase tracking-wide">Continuous Validation</h2>
 			<div class="flex items-center gap-3">
-				<span class="flex items-center gap-1.5 text-xs {vs === 'pass' ? 'text-green-400' : vs === 'warn' ? 'text-yellow-400' : vs === 'fail' ? 'text-red-400' : 'text-zinc-500'}">
-					<span class="h-2 w-2 rounded-full {vs === 'pass' ? 'bg-green-400' : vs === 'warn' ? 'bg-yellow-400' : vs === 'fail' ? 'bg-red-400' : 'bg-zinc-600'}"></span>
-					{vs}
+				<span class="flex items-center gap-1.5 text-xs {vs === 'pass' ? 'text-green-400' : vs === 'warn' ? 'text-yellow-400' : vs === 'fail' || vs === 'state_missing' ? 'text-red-400' : 'text-zinc-500'}">
+					<span class="h-2 w-2 rounded-full {vs === 'pass' ? 'bg-green-400' : vs === 'warn' ? 'bg-yellow-400' : vs === 'fail' || vs === 'state_missing' ? 'bg-red-400' : 'bg-zinc-600'}"></span>
+					{vs === 'state_missing' ? 'State missing' : vs}
 					{#if stack.last_validated_at}
 						<span class="text-zinc-600 ml-1">· {fmtDate(stack.last_validated_at)}</span>
 					{/if}
@@ -2103,8 +2111,13 @@
 				<span class="text-xs text-zinc-600">{stateResources.length} resource{stateResources.length === 1 ? '' : 's'}</span>
 			{/if}
 		</div>
-		{#if stateLoadError}
-			<p class="text-red-500 text-sm">Failed to load state — check that the API can reach MinIO storage.</p>
+		{#if stateLoadError?.startsWith('state missing')}
+			<div class="rounded border border-red-900 bg-red-950/40 p-3 text-sm text-red-400 space-y-1">
+				<p>{stateLoadError}</p>
+				<a href={RESTORE_DOC_URL} target="_blank" rel="noopener noreferrer" class="underline hover:text-red-300">How to restore missing state</a>
+			</div>
+		{:else if stateLoadError}
+			<p class="text-red-500 text-sm">Failed to load state: {stateLoadError}</p>
 		{:else if stateResources.length === 0}
 			<p class="text-zinc-600 text-sm">No state yet — trigger a run to populate resources.</p>
 		{:else}
@@ -3276,6 +3289,13 @@
 						<label class="field-label" for="az-prefix">Key prefix <span class="text-zinc-600">(optional)</span></label>
 						<input id="az-prefix" class="field-input font-mono text-sm" bind:value={azureCfg.key_prefix} placeholder="stacks/" />
 					</div>
+				</div>
+			{/if}
+
+			{#if stateBackendWarning}
+				<div role="alert" class="rounded border border-amber-800 bg-amber-950/40 p-3 text-sm text-amber-400 space-y-1">
+					<p>{stateBackendWarning}</p>
+					<a href={RESTORE_DOC_URL} target="_blank" rel="noopener noreferrer" class="underline hover:text-amber-300">How to restore missing state</a>
 				</div>
 			{/if}
 

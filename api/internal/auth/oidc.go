@@ -437,6 +437,14 @@ func hexToUUID(h string) string {
 	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }
 
+// Echo context keys BasicAuthMiddleware sets so the state handler can attribute
+// a purge: StateActorTypeKey is "runner" or "stack_token"; StateActorIDKey is
+// the stack token id (empty for a runner job).
+const (
+	StateActorTypeKey = "stateActorType"
+	StateActorIDKey   = "stateActorID"
+)
+
 // BasicAuthMiddleware validates stack token credentials for the Terraform state backend.
 // It accepts two credential forms:
 //  1. Stack token: username=tokenID, password=rawSecret  (human/CI use)
@@ -460,6 +468,7 @@ func BasicAuthMiddleware(pool *pgxpool.Pool, secretKey string) echo.MiddlewareFu
 			if jwtErr == nil {
 				claimStack, _ := runnerClaims["stack_id"].(string)
 				if claimStack == stackID {
+					c.Set(StateActorTypeKey, "runner")
 					return next(c)
 				}
 			}
@@ -492,6 +501,8 @@ func BasicAuthMiddleware(pool *pgxpool.Pool, secretKey string) echo.MiddlewareFu
 					`UPDATE stack_tokens SET last_used = now() WHERE id = $1`, username)
 			}
 
+			c.Set(StateActorTypeKey, "stack_token")
+			c.Set(StateActorIDKey, username)
 			return next(c)
 		}
 	}

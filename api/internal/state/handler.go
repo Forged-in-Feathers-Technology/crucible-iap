@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,8 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
-	"github.com/minio/minio-go/v7"
 	"github.com/ponack/crucible-iap/internal/audit"
+	"github.com/ponack/crucible-iap/internal/auth"
 	"github.com/ponack/crucible-iap/internal/statebackend"
 	"github.com/ponack/crucible-iap/internal/storage"
 	"github.com/ponack/crucible-iap/internal/vault"
@@ -28,6 +29,7 @@ type Handler struct {
 	pool    *pgxpool.Pool
 	storage *storage.Client
 	vault   *vault.Vault
+	reader  stateReader
 }
 
 type LockInfo struct {
@@ -41,7 +43,7 @@ type LockInfo struct {
 }
 
 func NewHandler(pool *pgxpool.Pool, s *storage.Client, v *vault.Vault) *Handler {
-	return &Handler{pool: pool, storage: s, vault: v}
+	return &Handler{pool: pool, storage: s, vault: v, reader: statebackend.NewReader(pool, s, v)}
 }
 
 // resolveBackend returns the external backend for a stack, or nil when none is
@@ -54,49 +56,30 @@ func (h *Handler) resolveBackend(ctx context.Context, stackID string) (stateback
 	return b, err
 }
 
-// GET /api/v1/state/:stackID — fetch current state
+// stateReader is the guarded read path for state objects.
+type stateReader interface {
+	Read(ctx context.Context, stackID string) ([]byte, error)
+}
+
+// GET /api/v1/state/:stackID — fetch current state.
+//
+// Missing state for a stack with recorded history answers 409, never 404 or
+// 204: the OpenTofu/Terraform HTTP backend treats both as empty state, and the
+// next apply would recreate or orphan real infrastructure.
 func (h *Handler) Get(c echo.Context) error {
 	stackID := c.Param("stackID")
 	ctx := c.Request().Context()
 
-	if b, err := h.resolveBackend(ctx, stackID); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-	} else if b != nil {
-		rc, err := b.GetState(ctx, stackID)
-		if statebackend.IsNotFound(err) {
-			return c.NoContent(http.StatusNoContent)
-		}
-		if err != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-		}
-		defer rc.Close()
-		c.Response().Header().Set(echo.HeaderContentType, "application/json")
-		_, err = io.Copy(c.Response(), rc)
-		return err
+	data, err := h.reader.Read(ctx, stackID)
+	if errors.Is(err, statebackend.ErrStateMissing) {
+		return echo.NewHTTPError(http.StatusConflict, err.Error())
 	}
-
-	// MinIO fallback.
-	obj, err := h.storage.GetState(ctx, stackID)
 	if err != nil {
-		resp := minio.ToErrorResponse(err)
-		if resp.Code == "NoSuchKey" {
-			return c.NoContent(http.StatusNoContent)
-		}
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		slog.Error("state: read failed", "stack_id", stackID, "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to read state")
 	}
-	defer obj.Close()
-
-	// MinIO GetObject is lazy — the actual HTTP request happens on the first
-	// Read, not on GetObject. Buffer the content so we can detect "NoSuchKey"
-	// (empty state on first run) before committing the response status code.
-	// State files are small (KB–MB), so in-memory buffering is fine.
-	data, err := io.ReadAll(obj)
-	if err != nil {
-		resp := minio.ToErrorResponse(err)
-		if resp.Code == "NoSuchKey" {
-			return c.NoContent(http.StatusNoContent)
-		}
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	if data == nil {
+		return c.NoContent(http.StatusNoContent)
 	}
 	return c.Blob(http.StatusOK, "application/json", data)
 }
@@ -125,9 +108,15 @@ func (h *Handler) ListResources(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusNotFound, "stack not found")
 	}
 
-	data, err := h.readState(ctx, stackID)
+	// Same guarded read as runs (D-05, D-06): missing state with recorded history
+	// is a 409 the UI shows as "state missing", never an empty resource list.
+	data, err := h.reader.Read(ctx, stackID)
+	if errors.Is(err, statebackend.ErrStateMissing) {
+		return echo.NewHTTPError(http.StatusConflict, err.Error())
+	}
 	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		slog.Error("state: list resources read failed", "stack_id", stackID, "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to read state")
 	}
 	if data == nil {
 		return c.JSON(http.StatusOK, []StateResource{})
@@ -164,43 +153,6 @@ func (h *Handler) ListResources(c echo.Context) error {
 	return c.JSON(http.StatusOK, out)
 }
 
-// readState loads raw state bytes from MinIO or the external backend.
-// Returns nil, nil when no state has been written yet.
-func (h *Handler) readState(ctx context.Context, stackID string) ([]byte, error) {
-	if b, err := h.resolveBackend(ctx, stackID); err != nil {
-		return nil, err
-	} else if b != nil {
-		rc, err := b.GetState(ctx, stackID)
-		if statebackend.IsNotFound(err) {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		defer rc.Close()
-		return io.ReadAll(rc)
-	}
-
-	obj, err := h.storage.GetState(ctx, stackID)
-	if err != nil {
-		resp := minio.ToErrorResponse(err)
-		if resp.Code == "NoSuchKey" {
-			return nil, nil
-		}
-		return nil, err
-	}
-	defer obj.Close()
-	data, err := io.ReadAll(obj)
-	if err != nil {
-		resp := minio.ToErrorResponse(err)
-		if resp.Code == "NoSuchKey" {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return data, nil
-}
-
 // POST /api/v1/state/:stackID — update state (caller must hold the lock)
 func (h *Handler) Update(c echo.Context) error {
 	stackID := c.Param("stackID")
@@ -216,21 +168,41 @@ func (h *Handler) Update(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 
-	if b, err := h.resolveBackend(ctx, stackID); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-	} else if b != nil {
-		if err := b.PutState(ctx, stackID, body); err != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-		}
-		go h.snapshotVersion(context.Background(), stackID, body)
-		return c.NoContent(http.StatusOK)
+	if err := h.putState(ctx, stackID, body); err != nil {
+		slog.Error("state: write failed", "stack_id", stackID, "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to write state")
 	}
-
-	if err := h.storage.PutState(ctx, stackID, bytes.NewReader(body), int64(len(body))); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	// A real write ends any audited purge: the guard is armed again.
+	if err := statebackend.ClearPurgeMarker(ctx, h.pool, stackID); err != nil {
+		slog.Error("state: clear purge marker failed", "stack_id", stackID, "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to record state write")
 	}
 	go h.snapshotVersion(context.Background(), stackID, body)
 	return c.NoContent(http.StatusOK)
+}
+
+// putState writes the state object to the stack's external backend, or MinIO.
+func (h *Handler) putState(ctx context.Context, stackID string, body []byte) error {
+	b, err := h.resolveBackend(ctx, stackID)
+	if err != nil {
+		return err
+	}
+	if b != nil {
+		return b.PutState(ctx, stackID, body)
+	}
+	return h.storage.PutState(ctx, stackID, bytes.NewReader(body), int64(len(body)))
+}
+
+// deleteState removes the state object and reports which backend held it.
+func (h *Handler) deleteState(ctx context.Context, stackID string) (backend string, err error) {
+	b, err := h.resolveBackend(ctx, stackID)
+	if err != nil {
+		return "", err
+	}
+	if b != nil {
+		return "external", b.DeleteState(ctx, stackID)
+	}
+	return "minio", h.storage.DeleteState(ctx, stackID)
 }
 
 // snapshotVersion writes a versioned copy of the state to MinIO and records
@@ -279,23 +251,51 @@ func (h *Handler) snapshotVersion(ctx context.Context, stackID string, body []by
 	}
 }
 
-// DELETE /api/v1/state/:stackID — purge state
+// purgeActor attributes a state purge to the credential BasicAuthMiddleware
+// accepted: a runner job or a stack token (with its id).
+func purgeActor(c echo.Context) (actorType, actorID string) {
+	t, _ := c.Get(auth.StateActorTypeKey).(string)
+	if t == "" {
+		return "state_credential", ""
+	}
+	id, _ := c.Get(auth.StateActorIDKey).(string)
+	return t, id
+}
+
+// DELETE /api/v1/state/:stackID — purge state.
+//
+// The purge is audited (D-07): the marker is written only after the object
+// delete succeeded, so a failed delete never permits empty state, and a failed
+// marker write leaves reads failing closed (409) until the delete is retried.
 func (h *Handler) Delete(c echo.Context) error {
 	stackID := c.Param("stackID")
 	ctx := c.Request().Context()
 
-	if b, err := h.resolveBackend(ctx, stackID); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-	} else if b != nil {
-		if err := b.DeleteState(ctx, stackID); err != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-		}
-		return c.NoContent(http.StatusOK)
+	backend, err := h.deleteState(ctx, stackID)
+	if err != nil {
+		slog.Error("state: delete failed", "stack_id", stackID, "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to delete state")
 	}
 
-	if err := h.storage.DeleteState(ctx, stackID); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	orgID, err := statebackend.MarkPurged(ctx, h.pool, stackID)
+	if err != nil {
+		slog.Error("state: purge marker failed", "stack_id", stackID, "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError,
+			"state deleted but the purge was not recorded; retry the delete")
 	}
+
+	actorType, actorID := purgeActor(c)
+	auditCtx, _ := json.Marshal(map[string]string{"backend": backend})
+	audit.Record(ctx, h.pool, audit.Event{
+		ActorID:      actorID,
+		ActorType:    actorType,
+		Action:       "state.purged",
+		ResourceType: "stack",
+		ResourceID:   stackID,
+		OrgID:        orgID,
+		IPAddress:    c.RealIP(),
+		Context:      auditCtx,
+	})
 	return c.NoContent(http.StatusOK)
 }
 
@@ -388,20 +388,20 @@ func (h *Handler) ForceUnlock(c echo.Context) error {
 
 // StateVersion is one recorded state snapshot for a stack.
 type StateVersion struct {
-	ID            string     `json:"id"`
-	RunID         *string    `json:"run_id,omitempty"`
-	Serial        int64      `json:"serial"`
-	ResourceCount int        `json:"resource_count"`
-	CreatedAt     time.Time  `json:"created_at"`
+	ID            string    `json:"id"`
+	RunID         *string   `json:"run_id,omitempty"`
+	Serial        int64     `json:"serial"`
+	ResourceCount int       `json:"resource_count"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 // StateDiff is the structured diff between two consecutive state versions.
 type StateDiff struct {
-	FromVersionID *string          `json:"from_version_id"`
-	ToVersionID   string           `json:"to_version_id"`
-	Added         []DiffEntry      `json:"added"`
-	Removed       []DiffEntry      `json:"removed"`
-	Changed       []ChangedEntry   `json:"changed"`
+	FromVersionID *string        `json:"from_version_id"`
+	ToVersionID   string         `json:"to_version_id"`
+	Added         []DiffEntry    `json:"added"`
+	Removed       []DiffEntry    `json:"removed"`
+	Changed       []ChangedEntry `json:"changed"`
 }
 
 // DiffEntry represents a resource that was purely added or removed.

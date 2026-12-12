@@ -719,6 +719,81 @@ Ceph RGW) and remove the `minio` service entirely. Tracking a durable default in
 4. Restore `.env`
 5. Start: `docker compose up -d`
 
+### Restore missing state
+
+A run, the Resources tab or continuous validation reports `state missing: ...` when a stack has
+recorded state versions but its current state file is gone from the state store. Crucible
+refuses to treat that as an empty state, because a run would then plan to create everything
+again over live infrastructure. The message gives the number of recorded versions, the last
+serial and when it was written. Runs stop before `init`; the Resources tab and continuous
+validation show the same message (validation status `state_missing`).
+
+Nothing is lost while the state history in PostgreSQL (`state_versions`) is intact: every state
+write also stores a snapshot at `<stackID>/versions/<versionID>.json` in Crucible's MinIO state
+bucket (default `crucible-state`), including for stacks that use an external backend. Put the
+newest snapshot back and the next run continues as normal. All values below in angle brackets are
+placeholders.
+
+**Find the newest snapshot.** The stack page's state history lists the versions. From the
+command line:
+
+```bash
+docker compose exec postgres psql -U crucible crucible -c \
+  "SELECT serial, storage_key, created_at FROM state_versions
+   WHERE stack_id = '<stackID>' ORDER BY created_at DESC, serial DESC LIMIT 1"
+```
+
+**Option 1: restore from your MinIO backup.** Restore the `crucible-state` bucket from the backup
+described in [MinIO backup](#minio-backup), then run again.
+
+**Option 2: copy the newest snapshot back.** Set the `mc` alias as in
+[MinIO backup](#minio-backup), then copy the snapshot over the live key:
+
+```bash
+docker compose exec minio mc alias set crucible http://localhost:9000 minioadmin <MINIO_SECRET_KEY>
+docker compose exec minio mc cp \
+  crucible/crucible-state/<stackID>/versions/<versionID>.json \
+  crucible/crucible-state/<stackID>/terraform.tfstate
+```
+
+**Option 3: use an earlier MinIO object version.** The state bucket has versioning enabled, so a
+deleted or overwritten `terraform.tfstate` may still be recoverable:
+
+```bash
+docker compose exec minio mc ls --versions crucible/crucible-state/<stackID>/terraform.tfstate
+docker compose exec minio mc cp --version-id <versionID> \
+  crucible/crucible-state/<stackID>/terraform.tfstate \
+  crucible/crucible-state/<stackID>/terraform.tfstate
+```
+
+A delete marker at the top of the list means the object was deleted; copy the newest real
+version (not the marker) back as shown.
+
+**External state backends (S3, GCS, Azure).** The live state sits in your own bucket at
+`<key_prefix><stackID>/terraform.tfstate`, but the snapshots still live in Crucible's MinIO.
+Fetch the snapshot with the `mc cp` command above (to a local file), then upload it to
+`<key_prefix><stackID>/terraform.tfstate` with the provider's own tool (`aws s3 cp`,
+`gcloud storage cp`, `az storage blob upload`).
+
+**Switching backends.** Changing or removing a stack's external backend does not move state. If
+the stack has history, saving the change shows a warning: copy the current state to the new
+location first (the same snapshot copy as above, to the new backend's key), or the next run stops
+with `state missing`. The change itself never resets or purges anything.
+
+**Deliberately starting fresh.** If the state is gone for good and you want an empty state, send
+a `DELETE` to the state endpoint with a stack token (HTTP Basic, token ID as the user name):
+
+```bash
+curl -X DELETE -u '<tokenID>:<tokenSecret>' https://<crucible-host>/api/v1/state/<stackID>
+```
+
+This is recorded in the audit log as `state.purged`. The version history stays, and the next
+state write arms the guard again.
+
+**Older runner images.** Runner images from before this release do not print the one-line
+message; they fail in OpenTofu with `Unexpected HTTP response code 409`. The meaning is the same:
+restore the state as above. Pull the current runner image to get the readable message.
+
 ---
 
 ## Monitoring

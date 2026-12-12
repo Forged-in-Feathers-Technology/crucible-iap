@@ -110,7 +110,7 @@ export interface Stack {
 	is_pinned: boolean;
 	tags: TagRef[];
 	validation_interval: number;
-	validation_status: 'pass' | 'warn' | 'fail' | 'unknown';
+	validation_status: 'pass' | 'warn' | 'fail' | 'unknown' | 'state_missing';
 	last_validated_at?: string;
 	escalation_after_minutes?: number | null;
 	trigger_paths?: string[];
@@ -259,6 +259,8 @@ export type StateBackendProvider = 's3' | 'gcs' | 'azurerm';
 
 export interface StateBackendInfo {
 	provider: StateBackendProvider;
+	/** Set when the stack has state history: copy state to the new location first. */
+	warning?: string;
 }
 
 export interface S3StateBackendConfig {
@@ -337,6 +339,11 @@ export interface CloudOIDCConfig {
 	created_at: string;
 	updated_at: string;
 }
+
+// Where operators find the steps to restore missing state. Mirrors
+// statebackend.RestoreDocURL in the API; the link is never taken from a response.
+export const RESTORE_DOC_URL =
+	'https://github.com/Forged-in-Feathers-Technology/crucible-iap/blob/main/docs/operator-guide.md#restore-missing-state';
 
 export const stacks = {
 	list: (
@@ -449,7 +456,7 @@ export const stacks = {
 				body: JSON.stringify({ provider, config })
 			}),
 		delete: (stackID: string) =>
-			request<null>(`/stacks/${stackID}/state-backend`, { method: 'DELETE' })
+			request<{ warning?: string } | null>(`/stacks/${stackID}/state-backend`, { method: 'DELETE' })
 	},
 
 	lock: (stackID: string, reason?: string) =>

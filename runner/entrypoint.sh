@@ -202,6 +202,54 @@ run_hook() {
     bash -c "${script}" || fail "${name} hook exited with error"
 }
 
+# ── State backend pre-check ──────────────────────────────────────────────────
+# Reads the state endpoint once before init so a missing, unreachable or
+# unauthorised backend stops the run with one clear line instead of the opaque
+# "giving up after N attempts" from OpenTofu's HTTP client. The API answers 409 with a JSON
+# {"error": "..."} when a stack has recorded state history but no state object
+# (SEC-10): that message is printed as is. Needs TF_HTTP_ADDRESS, TF_HTTP_USERNAME
+# and TF_HTTP_PASSWORD. Documentation for the 409 case:
+#   https://github.com/Forged-in-Feathers-Technology/crucible-iap/blob/main/docs/operator-guide.md#restore-missing-state
+check_state_backend() {
+    local restore_url="https://github.com/Forged-in-Feathers-Technology/crucible-iap/blob/main/docs/operator-guide.md#restore-missing-state"
+    local body_file code curl_rc=0 msg
+    body_file="$(mktemp)"
+    log "checking state backend connectivity..."
+    # No -f: the body of an error response is what tells the operator what is wrong.
+    # The curl exit status is kept apart from the HTTP status so a connection
+    # failure (for example exit 7) is never mistaken for a status code.
+    code=$(curl -s --connect-timeout 10 --max-time 30 --max-filesize 65536 \
+        -o "${body_file}" -w '%{http_code}' \
+        -u "${TF_HTTP_USERNAME}:${TF_HTTP_PASSWORD}" \
+        "${TF_HTTP_ADDRESS}") || curl_rc=$?
+    if [[ "${curl_rc}" -ne 0 ]]; then
+        rm -f "${body_file}"
+        fail "state backend unreachable — cannot connect to ${TF_HTTP_ADDRESS} (curl exit ${curl_rc})"
+    fi
+    case "${code}" in
+        200|204)
+            rm -f "${body_file}"
+            log "state backend: ok (${code})"
+            ;;
+        401|403)
+            rm -f "${body_file}"
+            fail "state backend auth failed (${code}) — check CRUCIBLE_SECRET_KEY matches between API and runner config"
+            ;;
+        409)
+            msg="$(jq -r '.error // empty' "${body_file}" 2>/dev/null || true)"
+            rm -f "${body_file}"
+            if [[ -z "${msg}" ]]; then
+                msg="state missing (HTTP 409) — see ${restore_url}"
+            fi
+            fail "${msg}"
+            ;;
+        *)
+            rm -f "${body_file}"
+            log "state backend returned ${code} — continuing; OpenTofu will report the error if it persists"
+            ;;
+    esac
+}
+
 # ── OpenTofu / Terraform shared logic ────────────────────────────────────────
 run_tf_generic() {
     local bin="$1"
@@ -220,19 +268,7 @@ run_tf_generic() {
 
     log "state backend: ${TF_HTTP_ADDRESS}"
 
-    # Verify API reachability and auth before handing off to OpenTofu.
-    # This surfaces the real HTTP error instead of go-retryablehttp's
-    # opaque "giving up after N attempts" message.
-    log "checking state backend connectivity..."
-    state_check=$(curl -sf -o /dev/null -w "%{http_code}" \
-        -u "${TF_HTTP_USERNAME}:${TF_HTTP_PASSWORD}" \
-        "${TF_HTTP_ADDRESS}" 2>&1) || state_check="$?"
-    case "${state_check}" in
-        200|204) log "state backend: ok (${state_check})" ;;
-        401|403) fail "state backend auth failed (${state_check}) — check CRUCIBLE_SECRET_KEY matches between API and runner config" ;;
-        000)     fail "state backend unreachable — cannot connect to ${TF_HTTP_ADDRESS} (DNS or network issue)" ;;
-        *)       log "state backend returned ${state_check} — continuing (empty state is normal for first run)" ;;
-    esac
+    check_state_backend
 
     # Inject an override file that forces the HTTP backend.
     # TF_HTTP_* env vars are only read when the backend type is "http" — if the
@@ -403,6 +439,8 @@ run_terragrunt() {
     export TF_HTTP_PASSWORD="${CRUCIBLE_JOB_TOKEN}"
     export TF_IN_AUTOMATION=1
     export TF_INPUT=0
+
+    check_state_backend
 
     case "${CRUCIBLE_RUN_TYPE}" in
         destroy)

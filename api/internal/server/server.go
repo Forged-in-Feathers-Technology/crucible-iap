@@ -65,6 +65,7 @@ type Server struct {
 	storage       *storage.Client
 	policyHandler *policies.Handler
 	updater       *updater.Checker
+	realIP        *realIPExtractor
 	startTime     time.Time
 }
 
@@ -73,7 +74,8 @@ func New(cfg *config.Config, pool *pgxpool.Pool, store *storage.Client, q *queue
 	e.HideBanner = true
 	// Must be set before the first e.Use: the global rate limiter and every
 	// audit call read the client address through c.RealIP().
-	e.IPExtractor = newRealIPExtractor(cfg)
+	realIP := newRealIP(cfg)
+	e.IPExtractor = realIP.extract
 
 	// Standardise all error responses to {"error": "..."} so the UI client
 	// can reliably extract the message (Echo's default uses "message").
@@ -121,6 +123,7 @@ func New(cfg *config.Config, pool *pgxpool.Pool, store *storage.Client, q *queue
 		storage:       store,
 		policyHandler: policyHandler,
 		updater:       updater.New(version),
+		realIP:        realIP,
 		startTime:     time.Now(),
 	}
 	s.registerRoutes(store, q, policyHandler, v, n, oidc)
@@ -646,6 +649,11 @@ func (s *Server) Start(ctx context.Context) error {
 	if err := s.policyHandler.Init(ctx); err != nil {
 		slog.Warn("failed to initialise policy engine", "err", err)
 	}
+
+	// Run containers must be known before the first request is served, so the
+	// first load is synchronous; the refresher then picks up network changes.
+	s.realIP.load(ctx, s.pool)
+	go s.realIP.run(ctx, s.pool, 30*time.Second)
 
 	metrics.PollQueueDepth(ctx, s.pool)
 	s.updater.Start(ctx)

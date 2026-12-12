@@ -3,14 +3,17 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/labstack/echo/v4"
 
 	"github.com/ponack/crucible-iap/internal/config"
+	"github.com/ponack/crucible-iap/internal/testutil"
 )
 
 // newRealIPEcho returns an echo instance wired like server.New with a /ip
@@ -202,5 +205,160 @@ func TestRealIP_IPv6ULAProxy(t *testing.T) {
 	e := newRealIPEcho(&config.Config{})
 	if got := realIPFor(t, e, "[fd00::5]:443", "2001:db8::7"); got != "2001:db8::7" {
 		t.Errorf("RealIP = %q, want 2001:db8::7", got)
+	}
+}
+
+// newRunnerRealIPEcho wires the full extractor with the given runner ranges
+// loaded, as Server.Start does after reading runner_networks.
+func newRunnerRealIPEcho(cfg *config.Config, cidrs, gateways []string) *echo.Echo {
+	x := newRealIP(cfg)
+	x.set(newRunnerRanges(cidrs, gateways))
+	e := echo.New()
+	e.IPExtractor = x.extract
+	e.GET("/ip", func(c echo.Context) error {
+		return c.String(http.StatusOK, c.RealIP())
+	})
+	return e
+}
+
+var (
+	testRunnerCIDRs    = []string{"172.20.0.0/16"}
+	testRunnerGateways = []string{"172.20.0.1"}
+)
+
+func TestRealIP_RunnerPeerHeaderIgnored(t *testing.T) {
+	e := newRunnerRealIPEcho(&config.Config{}, testRunnerCIDRs, testRunnerGateways)
+	got := realIPFor(t, e, "172.20.0.7:40000", "198.51.100.99")
+	if got != "172.20.0.7" {
+		t.Errorf("RealIP = %q, want the run container 172.20.0.7", got)
+	}
+}
+
+func TestRealIP_RunnerPeerRealIPHeaderIgnored(t *testing.T) {
+	e := newRunnerRealIPEcho(&config.Config{}, testRunnerCIDRs, testRunnerGateways)
+	req := httptest.NewRequest(http.MethodGet, "/ip", nil)
+	req.RemoteAddr = "172.20.0.7:40000"
+	req.Header.Set(echo.HeaderXRealIP, "198.51.100.99")
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	if got := rec.Body.String(); got != "172.20.0.7" {
+		t.Errorf("RealIP = %q, want 172.20.0.7 (X-Real-IP must be ignored)", got)
+	}
+}
+
+func TestRealIP_RunnerPeerIPv4Mapped(t *testing.T) {
+	e := newRunnerRealIPEcho(&config.Config{}, testRunnerCIDRs, testRunnerGateways)
+	got := realIPFor(t, e, "[::ffff:172.20.0.7]:40000", "198.51.100.99")
+	if got != "172.20.0.7" {
+		t.Errorf("RealIP = %q, want 172.20.0.7", got)
+	}
+}
+
+func TestRealIP_RunnerGatewayKeepsProxyTrust(t *testing.T) {
+	e := newRunnerRealIPEcho(&config.Config{}, testRunnerCIDRs, testRunnerGateways)
+	got := realIPFor(t, e, "172.20.0.1:40000", "198.51.100.5")
+	if got != "198.51.100.5" {
+		t.Errorf("RealIP = %q, want 198.51.100.5 (gateway is the host-published port path)", got)
+	}
+}
+
+func TestRealIP_CaddyStillForwardsWithRunnerRanges(t *testing.T) {
+	e := newRunnerRealIPEcho(&config.Config{}, testRunnerCIDRs, testRunnerGateways)
+	got := realIPFor(t, e, "172.18.0.5:41000", "198.51.100.7")
+	if got != "198.51.100.7" {
+		t.Errorf("RealIP = %q, want 198.51.100.7", got)
+	}
+}
+
+// The runner exclusion must win even when the operator's TRUSTED_PROXIES range
+// covers the runner subnet.
+func TestRealIP_RunnerExclusionBeatsTrustedProxies(t *testing.T) {
+	e := newRunnerRealIPEcho(&config.Config{TrustedProxies: "172.16.0.0/12"}, testRunnerCIDRs, testRunnerGateways)
+	if got := realIPFor(t, e, "172.20.0.7:40000", "198.51.100.99"); got != "172.20.0.7" {
+		t.Errorf("RealIP = %q, want 172.20.0.7", got)
+	}
+	// A non-runner peer in the same trusted range still forwards.
+	if got := realIPFor(t, e, "172.18.0.5:41000", "198.51.100.7"); got != "198.51.100.7" {
+		t.Errorf("RealIP = %q, want 198.51.100.7", got)
+	}
+}
+
+func TestRealIP_RunnerIPv6Subnet(t *testing.T) {
+	e := newRunnerRealIPEcho(&config.Config{}, []string{"fd00:20::/64"}, []string{"fd00:20::1"})
+	if got := realIPFor(t, e, "[fd00:20::7]:40000", "2001:db8::7"); got != "fd00:20::7" {
+		t.Errorf("RealIP = %q, want fd00:20::7", got)
+	}
+}
+
+func TestRealIP_NoRunnerRangesBehavesAsBefore(t *testing.T) {
+	e := newRunnerRealIPEcho(&config.Config{}, nil, nil)
+	if got := realIPFor(t, e, "172.20.0.7:40000", "198.51.100.99"); got != "198.51.100.99" {
+		t.Errorf("RealIP = %q, want 198.51.100.99 with no ranges loaded", got)
+	}
+}
+
+// TestRateLimit_RunnerCannotRotateForgedHeaders is the D-10 required test: run
+// code that sends a different X-Forwarded-For on every request still lands in
+// one bucket and is rejected on the 6th request of the burst-5 limiter.
+func TestRateLimit_RunnerCannotRotateForgedHeaders(t *testing.T) {
+	x := newRealIP(&config.Config{})
+	x.set(newRunnerRanges(testRunnerCIDRs, testRunnerGateways))
+	e := echo.New()
+	e.IPExtractor = x.extract
+	e.POST("/auth/local", func(c echo.Context) error {
+		return c.NoContent(http.StatusOK)
+	}, newRateLimiter(10.0/60, 5))
+
+	for i := 1; i <= 6; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/auth/local", nil)
+		req.RemoteAddr = "172.20.0.7:40000"
+		req.Header.Set(echo.HeaderXForwardedFor, "198.51.100."+strconv.Itoa(i))
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		want := http.StatusOK
+		if i == 6 {
+			want = http.StatusTooManyRequests
+		}
+		if rec.Code != want {
+			t.Fatalf("request %d = %d, want %d", i, rec.Code, want)
+		}
+	}
+}
+
+func TestRealIP_LoadsRecordedRanges(t *testing.T) {
+	pool := testutil.Pool(t)
+	ctx := context.Background()
+	const name = "crucible-runner-realip-test"
+	_, err := pool.Exec(ctx, `
+		INSERT INTO runner_networks (name, cidrs, gateways)
+		VALUES ($1, '{172.29.0.0/16,fd00:29::/64}', '{172.29.0.1,not-an-ip}')
+		ON CONFLICT (name) DO UPDATE SET cidrs = EXCLUDED.cidrs, gateways = EXCLUDED.gateways
+	`, name)
+	if err != nil {
+		t.Fatalf("insert runner_networks: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM runner_networks WHERE name = $1`, name)
+	})
+
+	x := newRealIP(&config.Config{})
+	x.load(ctx, pool)
+	e := echo.New()
+	e.IPExtractor = x.extract
+	e.GET("/ip", func(c echo.Context) error { return c.String(http.StatusOK, c.RealIP()) })
+
+	if got := realIPFor(t, e, "172.29.0.7:40000", "198.51.100.99"); got != "172.29.0.7" {
+		t.Errorf("RealIP = %q, want the run container 172.29.0.7", got)
+	}
+	if got := realIPFor(t, e, "172.29.0.1:40000", "198.51.100.5"); got != "198.51.100.5" {
+		t.Errorf("RealIP = %q, want 198.51.100.5 from the gateway", got)
+	}
+
+	// A failed refresh keeps the last good set.
+	broken, cancel := context.WithCancel(ctx)
+	cancel()
+	x.load(broken, pool)
+	if got := realIPFor(t, e, "172.29.0.7:40000", "198.51.100.99"); got != "172.29.0.7" {
+		t.Errorf("after failed refresh RealIP = %q, want 172.29.0.7", got)
 	}
 }

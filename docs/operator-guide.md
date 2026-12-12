@@ -26,13 +26,15 @@
 
 | Component      | Minimum                                          |
 | -------------- | ------------------------------------------------ |
-| Docker Engine  | 24+                                              |
+| Docker Engine  | 24+ (29.8.2 or later recommended, see below)     |
 | Docker Compose | v2.20+                                           |
 | RAM            | 2 GB                                             |
 | Disk           | 20 GB (state + plan artifacts grow over time)    |
 | CPU            | 2 cores                                          |
 
 Crucible runs entirely inside Docker. No other runtime dependencies are needed on the host.
+
+Docker Engine 24+ is the minimum Crucible supports. Run Engine **29.8.2 or later** if you can: it is the first release that fixes the daemon-side advisories published against the Docker/Moby daemon (plugin install privilege checks, the container archive upload endpoint, two `docker cp` races, and forged frames on encrypted Swarm overlay networks). Crucible's own binaries only link the Docker client packages, so these advisories live on the host's Engine, not in Crucible, and only you can patch them.
 
 ### Do I need a DNS domain?
 

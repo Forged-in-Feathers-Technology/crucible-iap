@@ -259,6 +259,8 @@ export type StateBackendProvider = 's3' | 'gcs' | 'azurerm';
 
 export interface StateBackendInfo {
 	provider: StateBackendProvider;
+	/** Set when the stack has state history: copy state to the new location first. */
+	warning?: string;
 }
 
 export interface S3StateBackendConfig {
@@ -454,7 +456,7 @@ export const stacks = {
 				body: JSON.stringify({ provider, config })
 			}),
 		delete: (stackID: string) =>
-			request<null>(`/stacks/${stackID}/state-backend`, { method: 'DELETE' })
+			request<{ warning?: string } | null>(`/stacks/${stackID}/state-backend`, { method: 'DELETE' })
 	},
 
 	lock: (stackID: string, reason?: string) =>

@@ -338,6 +338,7 @@
 	let stateBackendProvider = $state<StateBackendProvider | ''>('');
 	let savingStateBackend = $state(false);
 	let stateBackendSaved = $state(false);
+	let stateBackendWarning = $state('');
 	let removingStateBackend = $state(false);
 	let s3Cfg = $state<S3StateBackendConfig>({ region: '', bucket: '' });
 	let gcsCfg = $state<GCSStateBackendConfig>({ bucket: '', service_account_json: '' });
@@ -1001,12 +1002,14 @@
 		if (!stateBackendProvider) return;
 		savingStateBackend = true;
 		stateBackendSaved = false;
+		stateBackendWarning = '';
 		try {
 			let cfg: S3StateBackendConfig | GCSStateBackendConfig | AzureStateBackendConfig;
 			if (stateBackendProvider === 's3') cfg = s3Cfg;
 			else if (stateBackendProvider === 'gcs') cfg = gcsCfg;
 			else cfg = azureCfg;
-			await stacks.stateBackend.upsert(stackID, stateBackendProvider, cfg);
+			const saved = await stacks.stateBackend.upsert(stackID, stateBackendProvider, cfg);
+			stateBackendWarning = saved?.warning ?? '';
 			stateBackendSaved = true;
 			stack = await stacks.get(stackID);
 		} catch (err) {
@@ -1288,10 +1291,12 @@
 	}
 
 	async function removeStateBackend() {
-		if (!confirm('Remove the external state backend? Terraform state will fall back to the built-in MinIO store.')) return;
+		if (!confirm('Remove the external state backend? Runs will then read state from the built-in MinIO store, so copy the current state there first or runs will stop with "state missing".')) return;
 		removingStateBackend = true;
+		stateBackendWarning = '';
 		try {
-			await stacks.stateBackend.delete(stackID);
+			const removed = await stacks.stateBackend.delete(stackID);
+			stateBackendWarning = removed?.warning ?? '';
 			stateBackendProvider = '';
 			s3Cfg = { region: '', bucket: '' };
 			gcsCfg = { bucket: '', service_account_json: '' };
@@ -3284,6 +3289,13 @@
 						<label class="field-label" for="az-prefix">Key prefix <span class="text-zinc-600">(optional)</span></label>
 						<input id="az-prefix" class="field-input font-mono text-sm" bind:value={azureCfg.key_prefix} placeholder="stacks/" />
 					</div>
+				</div>
+			{/if}
+
+			{#if stateBackendWarning}
+				<div role="alert" class="rounded border border-amber-800 bg-amber-950/40 p-3 text-sm text-amber-400 space-y-1">
+					<p>{stateBackendWarning}</p>
+					<a href={RESTORE_DOC_URL} target="_blank" rel="noopener noreferrer" class="underline hover:text-amber-300">How to restore missing state</a>
 				</div>
 			{/if}
 

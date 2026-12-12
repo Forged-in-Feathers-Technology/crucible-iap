@@ -218,10 +218,20 @@ check_state_backend() {
     # No -f: the body of an error response is what tells the operator what is wrong.
     # The curl exit status is kept apart from the HTTP status so a connection
     # failure (for example exit 7) is never mistaken for a status code.
+    # --max-filesize bounds how much of the state document lands in the temp file:
+    # the state holds secrets and can be megabytes, and OpenTofu downloads it again
+    # at init, so pulling all of it here under --max-time 30 would tie the
+    # pre-check to state size.
     code=$(curl -s --connect-timeout 10 --max-time 30 --max-filesize 65536 \
         -o "${body_file}" -w '%{http_code}' \
         -u "${TF_HTTP_USERNAME}:${TF_HTTP_PASSWORD}" \
         "${TF_HTTP_ADDRESS}") || curl_rc=$?
+    # curl raises exit 63 (--max-filesize exceeded) only after the status line and
+    # headers arrived, so it is a size verdict from a server that answered, not a
+    # connection failure (CR-01). With a real HTTP status, dispatch on it below.
+    if [[ "${curl_rc}" -eq 63 && "${code}" =~ ^[1-5][0-9][0-9]$ ]]; then
+        curl_rc=0
+    fi
     if [[ "${curl_rc}" -ne 0 ]]; then
         rm -f "${body_file}"
         fail "state backend unreachable — cannot connect to ${TF_HTTP_ADDRESS} (curl exit ${curl_rc})"

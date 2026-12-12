@@ -100,6 +100,9 @@ type StackRef struct {
 type Stack struct {
 	// Warning is an advisory notice computed per request and never stored.
 	Warning              string     `json:"warning,omitempty"`
+	// ToolVersionError is an advisory naming an invalid saved tool_version,
+	// computed per request and never stored.
+	ToolVersionError     string     `json:"tool_version_error,omitempty"`
 	ID                   string     `json:"id"`
 	OrgID                string     `json:"org_id"`
 	Slug                 string     `json:"slug"`

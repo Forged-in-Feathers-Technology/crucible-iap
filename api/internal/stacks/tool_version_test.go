@@ -147,3 +147,51 @@ func TestStackToolVersion_LegacyInvalidUntouched(t *testing.T) {
 		t.Fatalf("legacy value rewritten to %q", got)
 	}
 }
+
+// getToolVersionError sets the stored value with SQL (bypassing the API check,
+// like a row saved before validation existed) and returns the Get response body.
+func getToolVersionError(t *testing.T, value string) string {
+	t.Helper()
+	h := &Handler{pool: testutil.Pool(t)}
+	orgID := testutil.InsertOrg(t, h.pool)
+	stackID := testutil.InsertStack(t, h.pool, orgID)
+	if _, err := h.pool.Exec(context.Background(), `UPDATE stacks SET tool_version = $2 WHERE id = $1`, stackID, value); err != nil {
+		t.Fatal(err)
+	}
+	c, rec := jsonCtx(http.MethodGet, "", orgID, stackID)
+	if err := h.Get(c); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("want 200, got %d %v", rec.Code, err)
+	}
+	return rec.Body.String()
+}
+
+func TestStackToolVersionError_LegacyShown(t *testing.T) {
+	body := getToolVersionError(t, "latest")
+	if !strings.Contains(body, `"tool_version_error"`) || !strings.Contains(body, `\"latest\"`) ||
+		!strings.Contains(body, "tool_version: must be") {
+		t.Fatalf("missing quoted value or rule: %s", body)
+	}
+}
+
+func TestStackToolVersionError_ValidAbsent(t *testing.T) {
+	if body := getToolVersionError(t, "1.9.0"); strings.Contains(body, "tool_version_error") {
+		t.Fatalf("valid value flagged: %s", body)
+	}
+}
+
+func TestStackToolVersionError_EmptyAbsent(t *testing.T) {
+	if body := getToolVersionError(t, ""); strings.Contains(body, "tool_version_error") {
+		t.Fatalf("empty value flagged: %s", body)
+	}
+}
+
+func TestStackToolVersionError_NewlineQuoted(t *testing.T) {
+	msg := toolVersionError("1.9.0\nx")
+	if msg == "" || strings.Contains(msg, "\n") || !strings.Contains(msg, `1.9.0\nx`) {
+		t.Fatalf("newline not escaped: %q", msg)
+	}
+	body := getToolVersionError(t, "1.9.0\nx")
+	if !strings.Contains(body, "tool_version_error") {
+		t.Fatalf("legacy newline value not flagged: %s", body)
+	}
+}

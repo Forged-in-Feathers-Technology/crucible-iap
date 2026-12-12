@@ -68,6 +68,8 @@ export interface Stack {
 	lock_reason?: string;
 	// Advisory notice from the API (for example a Pulumi stack without a backend).
 	warning?: string;
+	// Advisory from the API: the saved tool_version is invalid (never stored).
+	tool_version_error?: string;
 	scheduled_destroy_at?: string;
 	plan_schedule?: string;
 	apply_schedule?: string;

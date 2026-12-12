@@ -3,7 +3,10 @@ package stacks
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+
+	"github.com/ponack/crucible-iap/internal/toolversion"
 )
 
 // PulumiBackendDocURL points at the operator-guide section that explains how
@@ -32,10 +35,24 @@ func pulumiBackendWarning(tool string, hasBackend bool, lookupErr error) string 
 		"If an external secret store provides it, you can ignore this notice. See " + PulumiBackendDocURL
 }
 
-// annotateStack sets s.Warning for Pulumi stacks. It is advisory, computed per
-// request and never stored. The query reads names only (never value_enc) and
-// matches the name exactly and case-sensitively, like the run environment.
+// toolVersionError builds the advisory for a stored tool_version that fails
+// validation (a legacy value saved before create/PATCH checked it). The value is
+// Go-quoted so control characters never reach the page raw. Empty when the
+// value is valid or unset. Nothing here rewrites the stored value (D-11).
+func toolVersionError(v string) string {
+	err := toolversion.Validate(v)
+	if err == nil {
+		return ""
+	}
+	return fmt.Sprintf("Saved tool_version %q is invalid: %v. Runs of this stack fail before any download until you fix or clear it under Edit, Runtime.", v, err)
+}
+
+// annotateStack sets the advisory fields on s: ToolVersionError for any tool,
+// Warning for Pulumi stacks. Both are computed per request and never stored.
+// The Pulumi query reads names only (never value_enc) and matches the name
+// exactly and case-sensitively, like the run environment.
 func (h *Handler) annotateStack(ctx context.Context, s *Stack) {
+	s.ToolVersionError = toolVersionError(s.ToolVersion)
 	if s.Tool != "pulumi" {
 		return
 	}

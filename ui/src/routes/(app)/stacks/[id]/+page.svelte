@@ -50,7 +50,7 @@
 	let saving = $state(false);
 	let editError = $state<string | null>(null);
 	let form = $state({
-		name: '', description: '', repo_url: '', repo_branch: '', project_root: '',
+		name: '', description: '', repo_url: '', repo_branch: '', project_root: '', tool_version: '',
 		auto_apply: false, drift_detection: false, drift_schedule: '', auto_remediate_drift: false,
 		scheduled_destroy_at: '',
 		plan_schedule: '', apply_schedule: '', destroy_schedule: '',
@@ -492,6 +492,7 @@
 			repo_url: stack.repo_url,
 			repo_branch: stack.repo_branch,
 			project_root: stack.project_root,
+			tool_version: stack.tool_version ?? '',
 			auto_apply: stack.auto_apply,
 			drift_detection: stack.drift_detection,
 			drift_schedule: stack.drift_schedule ?? '',
@@ -545,13 +546,17 @@
 			const approval_chain = chainSteps
 				.filter((s) => s.name.trim() !== '' && s.approver_user_ids.length > 0)
 				.map((s) => ({ name: s.name.trim(), approver_user_ids: s.approver_user_ids }));
-			stack = await stacks.update(stackID, {
+			const payload: Partial<Stack> = {
 				...form,
 				trigger_paths,
 				skip_commit_message_patterns,
 				skip_actors,
 				approval_chain
-			});
+			};
+			// Send tool_version only when changed, so unrelated edits still save on a
+			// stack holding a legacy invalid value (the API validates what we send).
+			if (form.tool_version === (stack?.tool_version ?? '')) delete payload.tool_version;
+			stack = await stacks.update(stackID, payload);
 			editing = false;
 		} catch (e) {
 			editError = (e as Error).message;
@@ -1448,6 +1453,11 @@
 		</div>
 	{/if}
 
+	<!-- Invalid saved tool_version (advisory, from the API; text-interpolated, never {@html}) -->
+	{#if stack.tool_version_error}
+		<div role="alert" class="rounded-lg border border-red-800 bg-red-950 px-4 py-3 text-sm text-red-300">{stack.tool_version_error}</div>
+	{/if}
+
 	<!-- Header -->
 	<div class="flex items-start justify-between gap-4">
 		<div class="min-w-0 flex-1">
@@ -1666,6 +1676,11 @@
 			{/if}
 
 			{#if editSection === 'runtime'}
+			<div class="space-y-1.5">
+				<label class="field-label" for="edit-tool-version">Tool version</label>
+				<input id="edit-tool-version" class="field-input font-mono text-sm" bind:value={form.tool_version} placeholder="baked default" />
+				<p class="text-xs text-zinc-600">Leave empty to use the version baked into the runner image. Format: 1.9.0 or 1.10.0-rc1, no leading v.</p>
+			</div>
 			<div class="flex gap-6 flex-wrap">
 				<label class="flex items-center gap-2 cursor-pointer text-sm text-zinc-300">
 					<input type="checkbox" bind:checked={form.auto_apply} /> Auto-apply

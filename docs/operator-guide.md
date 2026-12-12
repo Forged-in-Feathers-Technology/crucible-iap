@@ -655,6 +655,59 @@ runner image too old (contract none, need 2); pull <image>
 
 A per-stack custom `runner_image` without the label, or below the minimum, only gets a warning line in the run log and the run proceeds. Images built `FROM` the official runner inherit the label.
 
+### Move Pulumi state out of MinIO
+
+From v0.9.11, no run receives storage credentials and run containers cannot reach MinIO (the bundled `minio` service is no longer on the runner network). A Pulumi stack therefore needs its own state backend: set `PULUMI_BACKEND_URL` (and the credentials that backend needs) as stack env vars. A Pulumi run without it stops before it clones the repository, with this line:
+
+```text
+PULUMI_BACKEND_URL is not set: Crucible no longer stores Pulumi state for you. ...
+```
+
+Crucible-held Pulumi state returns in a later release. Until then, state is yours to keep, and Crucible offers no endpoint that hands out the old state: moving it is a manual step on your side, described here.
+
+**Who is affected:** Pulumi stacks that ran on the built-in worker without their own `PULUMI_BACKEND_URL`. Stacks that already set it are not affected. Because the MinIO root key was exposed to every Pulumi run before this release, also rotate `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` after the move (see the release notes).
+
+**Where the old state is:** under `.pulumi/` in the state bucket (`MINIO_BUCKET_STATE`, default `crucible-state`). The Pulumi stack is named `crucible-<stackID>` unless you set `CRUCIBLE_PULUMI_STACK` on the stack, and its file is `.pulumi/stacks/<project>/<stack>.json`, where `<project>` is the `name` in your `Pulumi.yaml`.
+
+Do this before the first run on v0.9.11. Placeholders below are in angle brackets; substitute your own values and never paste real keys into shared notes.
+
+#### Option A: copy the `.pulumi/` tree with mc
+
+The MinIO container ships `mc` (see [MinIO backup](#minio-backup)). Copy the tree out of MinIO to the host:
+
+```bash
+docker compose exec minio mc alias set crucible http://localhost:9000 <MINIO_ACCESS_KEY> <MINIO_SECRET_KEY>
+docker compose exec minio mc mirror crucible/crucible-state/.pulumi /tmp/pulumi-state/.pulumi
+docker compose cp minio:/tmp/pulumi-state/. <dir>
+```
+
+`<dir>/.pulumi` now holds the full state of every Pulumi stack. Copy that tree into the target bucket, keeping the `.pulumi/` prefix, with your provider's own tool (for S3: `aws s3 sync <dir>/.pulumi s3://<new-bucket>/.pulumi`). If the target is another S3-compatible server, `mc mirror` does the same from a second alias:
+
+```bash
+mc alias set target <TARGET_URL> <TARGET_ACCESS_KEY> <TARGET_SECRET_KEY>
+mc mirror <dir>/.pulumi target/<new-bucket>/.pulumi
+```
+
+Then set `PULUMI_BACKEND_URL` on the stack to that bucket, for example `s3://<new-bucket>?region=<region>`.
+
+#### Option B: move one stack with the pulumi CLI
+
+Use this when you want a single stack, or the target is not a plain object store. Run it in a checkout of the stack's repository (the directory with `Pulumi.yaml`), with the same passphrase the stack has always used, after Option A's first part has put the tree in `<dir>`:
+
+```bash
+export PULUMI_CONFIG_PASSPHRASE='<the stack passphrase>'
+pulumi login file://<dir>
+pulumi stack export --stack crucible-<stackID> --file stack.json
+pulumi login <new backend URL>
+pulumi stack init crucible-<stackID> --secrets-provider passphrase
+pulumi stack import --stack crucible-<stackID> --file stack.json
+pulumi stack ls
+```
+
+`stack.json` holds the full stack state; treat it as a secret and delete it afterwards. Then set `PULUMI_BACKEND_URL` (and its credentials) as stack env vars, and run a proposed run: the preview must show no changes you did not expect before you confirm anything.
+
+**Do not use `file://` as the stack's `PULUMI_BACKEND_URL`.** Runs execute in a throwaway workspace, so a local state directory is discarded when the run ends and the next run starts from an empty stack. Use a bucket or another remote backend.
+
 ### v0.2.x → v0.3.0
 
 No `.env` changes required. The following runner-layer bugs are fixed in this release — all changes are in the ephemeral job container, not the API.

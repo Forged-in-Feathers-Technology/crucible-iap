@@ -97,6 +97,8 @@ type StackRef struct {
 }
 
 type Stack struct {
+	// Warning is an advisory notice computed per request and never stored.
+	Warning              string     `json:"warning,omitempty"`
 	ID                   string     `json:"id"`
 	OrgID                string     `json:"org_id"`
 	Slug                 string     `json:"slug"`
@@ -476,6 +478,7 @@ func (h *Handler) Create(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
 	s.WebhookURL = c.Scheme() + "://" + c.Request().Host + "/api/v1/webhooks/" + s.ID
+	h.annotateStack(c.Request().Context(), &s)
 	return c.JSON(http.StatusCreated, s)
 }
 
@@ -566,6 +569,7 @@ func (h *Handler) Get(c echo.Context) error {
 	} else {
 		s.Tags = []tags.TagRef{}
 	}
+	h.annotateStack(c.Request().Context(), &s)
 	return c.JSON(http.StatusOK, s)
 }
 
@@ -920,6 +924,7 @@ func (h *Handler) Update(c echo.Context) error {
 			&s.PRPreviewEnabled, &s.PRPreviewTemplateID, &s.ProjectID); err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "stack not found")
 	}
+	h.annotateStack(c.Request().Context(), &s)
 	return c.JSON(http.StatusOK, s)
 }
 

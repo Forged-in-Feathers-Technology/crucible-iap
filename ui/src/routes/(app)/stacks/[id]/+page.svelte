@@ -2,7 +2,7 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
-	import { stacks, runs, integrations, varSets, deps, stackMembers, org, orgTags, cloudOIDC, stackTemplates, workerPools, githubApp, projects, analyticsApi, RESTORE_DOC_URL, type Stack, type Run, type StackToken, type StackEnvVar, type Integration, type StateBackendProvider, type S3StateBackendConfig, type GCSStateBackendConfig, type AzureStateBackendConfig, type RemoteStateSource, type WebhookDelivery, type VarSet, type StackVarSetRef, type StateResource, type StateVersion, type StateDiff, type PlanDiff, type StackDep, type StackMember, type OrgMember, type CloudOIDCConfig, type OutgoingWebhook, type OutgoingWebhookDelivery, type StackTemplate, type WorkerPool, type Tag, type GitHubAppView, type Project, type CostPoint } from '$lib/api/client';
+	import { stacks, runs, integrations, varSets, deps, stackMembers, org, orgTags, cloudOIDC, stackTemplates, workerPools, githubApp, projects, analyticsApi, RESTORE_DOC_URL, PULUMI_BACKEND_DOC_URL, type Stack, type Run, type StackToken, type StackEnvVar, type Integration, type StateBackendProvider, type S3StateBackendConfig, type GCSStateBackendConfig, type AzureStateBackendConfig, type RemoteStateSource, type WebhookDelivery, type VarSet, type StackVarSetRef, type StateResource, type StateVersion, type StateDiff, type PlanDiff, type StackDep, type StackMember, type OrgMember, type CloudOIDCConfig, type OutgoingWebhook, type OutgoingWebhookDelivery, type StackTemplate, type WorkerPool, type Tag, type GitHubAppView, type Project, type CostPoint } from '$lib/api/client';
 	import { triggerBadge } from '$lib/trigger';
 	import { auth } from '$lib/stores/auth.svelte';
 	import DepGraph from '$lib/components/DepGraph.svelte';
@@ -844,6 +844,17 @@
 		}
 	}
 
+	// Env vars and variable sets decide the Pulumi backend notice, so re-read it
+	// from the API after each change. A failed refresh keeps the current notice.
+	async function refreshStackWarning() {
+		try {
+			const fresh = await stacks.get(stackID);
+			if (stack) stack.warning = fresh.warning;
+		} catch {
+			// advisory only
+		}
+	}
+
 	async function saveEnvVar(e: SubmitEvent) {
 		e.preventDefault();
 		if (!newEnvName.trim() || !newEnvValue.trim()) return;
@@ -851,6 +862,7 @@
 		try {
 			await stacks.env.upsert(stackID, newEnvName.trim(), newEnvValue.trim(), newEnvSecret);
 			envVars = await stacks.env.list(stackID);
+			await refreshStackWarning();
 			newEnvName = '';
 			newEnvValue = '';
 			newEnvSecret = true;
@@ -876,6 +888,7 @@
 		try {
 			await stacks.env.delete(stackID, name);
 			envVars = envVars.filter((v) => v.name !== name);
+			await refreshStackWarning();
 		} catch (e) {
 			toast.error((e as Error).message);
 		}
@@ -1155,6 +1168,7 @@
 			const updated = await varSets.forStack(stackID);
 			stackVarSets = updated;
 			attachingVarSet = '';
+			await refreshStackWarning();
 		} catch (e) {
 			toast.error((e as Error).message);
 		}
@@ -1164,6 +1178,7 @@
 		try {
 			await varSets.detachFromStack(stackID, vsID);
 			stackVarSets = stackVarSets.filter((s) => s.id !== vsID);
+			await refreshStackWarning();
 		} catch (e) {
 			toast.error((e as Error).message);
 		}
@@ -1422,6 +1437,14 @@
 				<p class="text-amber-400 text-xs mt-0.5">{stack.lock_reason}</p>
 			{/if}
 			<p class="text-amber-600 text-xs mt-0.5">New runs cannot be triggered until the stack is unlocked.</p>
+		</div>
+	{/if}
+
+	<!-- Pulumi backend notice (advisory, from the API) -->
+	{#if stack.warning}
+		<div role="alert" class="rounded border border-amber-800 bg-amber-950/40 p-3 text-sm text-amber-400 space-y-1">
+			<p>{stack.warning}</p>
+			<a href={PULUMI_BACKEND_DOC_URL} target="_blank" rel="noopener noreferrer" class="underline hover:text-amber-300">How to set a Pulumi backend</a>
 		</div>
 	{/if}
 

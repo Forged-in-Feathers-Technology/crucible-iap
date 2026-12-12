@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
-	"github.com/minio/minio-go/v7"
 	"github.com/ponack/crucible-iap/internal/audit"
 	"github.com/ponack/crucible-iap/internal/auth"
 	"github.com/ponack/crucible-iap/internal/statebackend"
@@ -109,9 +108,15 @@ func (h *Handler) ListResources(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusNotFound, "stack not found")
 	}
 
-	data, err := h.readState(ctx, stackID)
+	// Same guarded read as runs (D-05, D-06): missing state with recorded history
+	// is a 409 the UI shows as "state missing", never an empty resource list.
+	data, err := h.reader.Read(ctx, stackID)
+	if errors.Is(err, statebackend.ErrStateMissing) {
+		return echo.NewHTTPError(http.StatusConflict, err.Error())
+	}
 	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		slog.Error("state: list resources read failed", "stack_id", stackID, "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to read state")
 	}
 	if data == nil {
 		return c.JSON(http.StatusOK, []StateResource{})
@@ -146,43 +151,6 @@ func (h *Handler) ListResources(c echo.Context) error {
 		})
 	}
 	return c.JSON(http.StatusOK, out)
-}
-
-// readState loads raw state bytes from MinIO or the external backend.
-// Returns nil, nil when no state has been written yet.
-func (h *Handler) readState(ctx context.Context, stackID string) ([]byte, error) {
-	if b, err := h.resolveBackend(ctx, stackID); err != nil {
-		return nil, err
-	} else if b != nil {
-		rc, err := b.GetState(ctx, stackID)
-		if statebackend.IsNotFound(err) {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		defer rc.Close()
-		return io.ReadAll(rc)
-	}
-
-	obj, err := h.storage.GetState(ctx, stackID)
-	if err != nil {
-		resp := minio.ToErrorResponse(err)
-		if resp.Code == "NoSuchKey" {
-			return nil, nil
-		}
-		return nil, err
-	}
-	defer obj.Close()
-	data, err := io.ReadAll(obj)
-	if err != nil {
-		resp := minio.ToErrorResponse(err)
-		if resp.Code == "NoSuchKey" {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return data, nil
 }
 
 // POST /api/v1/state/:stackID — update state (caller must hold the lock)

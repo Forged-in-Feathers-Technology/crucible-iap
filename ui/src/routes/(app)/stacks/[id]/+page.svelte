@@ -2,7 +2,7 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
-	import { stacks, runs, integrations, varSets, deps, stackMembers, org, orgTags, cloudOIDC, stackTemplates, workerPools, githubApp, projects, analyticsApi, type Stack, type Run, type StackToken, type StackEnvVar, type Integration, type StateBackendProvider, type S3StateBackendConfig, type GCSStateBackendConfig, type AzureStateBackendConfig, type RemoteStateSource, type WebhookDelivery, type VarSet, type StackVarSetRef, type StateResource, type StateVersion, type StateDiff, type PlanDiff, type StackDep, type StackMember, type OrgMember, type CloudOIDCConfig, type OutgoingWebhook, type OutgoingWebhookDelivery, type StackTemplate, type WorkerPool, type Tag, type GitHubAppView, type Project, type CostPoint } from '$lib/api/client';
+	import { stacks, runs, integrations, varSets, deps, stackMembers, org, orgTags, cloudOIDC, stackTemplates, workerPools, githubApp, projects, analyticsApi, RESTORE_DOC_URL, type Stack, type Run, type StackToken, type StackEnvVar, type Integration, type StateBackendProvider, type S3StateBackendConfig, type GCSStateBackendConfig, type AzureStateBackendConfig, type RemoteStateSource, type WebhookDelivery, type VarSet, type StackVarSetRef, type StateResource, type StateVersion, type StateDiff, type PlanDiff, type StackDep, type StackMember, type OrgMember, type CloudOIDCConfig, type OutgoingWebhook, type OutgoingWebhookDelivery, type StackTemplate, type WorkerPool, type Tag, type GitHubAppView, type Project, type CostPoint } from '$lib/api/client';
 	import { triggerBadge } from '$lib/trigger';
 	import { auth } from '$lib/stores/auth.svelte';
 	import DepGraph from '$lib/components/DepGraph.svelte';
@@ -278,7 +278,7 @@
 
 	// Resource explorer
 	let stateResources = $state<StateResource[]>([]);
-	let stateLoadError = $state(false);
+	let stateLoadError = $state<string | null>(null);
 	let resourceFilter = $state('');
 
 	// State version history
@@ -453,10 +453,13 @@
 			loadingDeliveries = false;
 		}
 
-		// Load state resources and version history independently — no state yet is normal.
+		// Load state resources and version history independently. An empty list is
+		// normal only for a new stack; a stack with history but no state object
+		// answers 409 "state missing: ...", which is shown instead of an empty list.
+		stateLoadError = null;
 		stacks.state.resources(stackID).then(r => (stateResources = r)).catch((e) => {
 			console.error('state.resources', e);
-			stateLoadError = true;
+			stateLoadError = (e as Error).message || 'unknown error';
 		});
 		stacks.state.versions(stackID).then(r => (stateVersions = r)).catch((e) => console.error('state.versions', e));
 
@@ -2103,8 +2106,13 @@
 				<span class="text-xs text-zinc-600">{stateResources.length} resource{stateResources.length === 1 ? '' : 's'}</span>
 			{/if}
 		</div>
-		{#if stateLoadError}
-			<p class="text-red-500 text-sm">Failed to load state — check that the API can reach MinIO storage.</p>
+		{#if stateLoadError?.startsWith('state missing')}
+			<div class="rounded border border-red-900 bg-red-950/40 p-3 text-sm text-red-400 space-y-1">
+				<p>{stateLoadError}</p>
+				<a href={RESTORE_DOC_URL} target="_blank" rel="noopener noreferrer" class="underline hover:text-red-300">How to restore missing state</a>
+			</div>
+		{:else if stateLoadError}
+			<p class="text-red-500 text-sm">Failed to load state: {stateLoadError}</p>
 		{:else if stateResources.length === 0}
 			<p class="text-zinc-600 text-sm">No state yet — trigger a run to populate resources.</p>
 		{:else}

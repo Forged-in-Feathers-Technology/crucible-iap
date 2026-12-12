@@ -110,7 +110,7 @@ export interface Stack {
 	is_pinned: boolean;
 	tags: TagRef[];
 	validation_interval: number;
-	validation_status: 'pass' | 'warn' | 'fail' | 'unknown';
+	validation_status: 'pass' | 'warn' | 'fail' | 'unknown' | 'state_missing';
 	last_validated_at?: string;
 	escalation_after_minutes?: number | null;
 	trigger_paths?: string[];
@@ -337,6 +337,11 @@ export interface CloudOIDCConfig {
 	created_at: string;
 	updated_at: string;
 }
+
+// Where operators find the steps to restore missing state. Mirrors
+// statebackend.RestoreDocURL in the API; the link is never taken from a response.
+export const RESTORE_DOC_URL =
+	'https://github.com/Forged-in-Feathers-Technology/crucible-iap/blob/main/docs/operator-guide.md#restore-missing-state';
 
 export const stacks = {
 	list: (

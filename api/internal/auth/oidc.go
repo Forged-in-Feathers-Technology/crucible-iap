@@ -228,6 +228,7 @@ func (h *Handler) Callback(c echo.Context) error {
 	}
 
 	h.setRefreshCookie(c, refreshToken)
+	h.setGrafanaCookie(c, userID)
 
 	// Redirect the browser to the UI callback page with access token only.
 	// The refresh token is delivered via httpOnly cookie set above.
@@ -277,6 +278,9 @@ func (h *Handler) Refresh(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to issue token")
 	}
 
+	// Refresh reissues the gate cookie so Grafana access follows the session (D-03).
+	h.setGrafanaCookie(c, userID)
+
 	return c.JSON(http.StatusOK, map[string]string{
 		"access_token": accessToken,
 		"token_type":   "Bearer",
@@ -285,6 +289,7 @@ func (h *Handler) Refresh(c echo.Context) error {
 
 func (h *Handler) Logout(c echo.Context) error {
 	h.clearRefreshCookie(c)
+	h.clearGrafanaCookie(c)
 	return c.NoContent(http.StatusNoContent)
 }
 

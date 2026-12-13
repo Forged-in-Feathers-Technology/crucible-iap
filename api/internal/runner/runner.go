@@ -96,6 +96,15 @@ func New(cfg *config.Config) (*Runner, error) {
 	return r, nil
 }
 
+// Ping checks that the Docker daemon answers on the configured socket. The
+// client connects lazily, so New succeeds even when the socket is unreachable.
+func (r *Runner) Ping(ctx context.Context) error {
+	if _, err := r.docker.Ping(ctx); err != nil {
+		return fmt.Errorf("ping docker: %w", err)
+	}
+	return nil
+}
+
 // validateNetwork checks the configured runner network exists and logs an
 // actionable warning if not. Runs once at startup so operators learn about
 // misconfiguration before the first job is queued, not mid-run. It returns the

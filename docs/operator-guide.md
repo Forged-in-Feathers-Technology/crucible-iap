@@ -250,7 +250,7 @@ Every tool binary the runner uses is checked against a SHA-256 value before it r
 | Terragrunt | 0.72.1 |
 | Pulumi | 3.154.0 |
 | Infracost | 0.10.40 |
-| Ansible | 11.2.0 |
+| Ansible | 12.3.0 |
 
 **Per-stack versions.** A stack can set `tool_version` as `MAJOR.MINOR.PATCH` with an optional pre-release suffix (for example `1.8.8` or `1.10.0-rc1`), without a leading `v`. An empty value means the baked version. Only OpenTofu, Terraform and Terragrunt can switch versions per stack. A version equal to the baked one uses the baked binary with no download. External agents always use the versions baked into their image.
 

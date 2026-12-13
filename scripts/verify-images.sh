@@ -22,9 +22,9 @@
 # from an unsigned one. The script refuses to run with an older client instead of
 # reporting a wrong result.
 #
-# Installs still on the legacy ghcr.io/ponack path: signatures are published only
-# on the org path, the digests are identical. Verify the digest you pulled with
-# the org name, see docs/security.md ("Verifying images").
+# Installs still on the legacy (pre-organisation) path: signatures are published
+# only on the org path, the digests are identical. Verify the digest you pulled
+# with the org name, see docs/security.md ("Verifying images").
 #
 # Environment hooks:
 #   COSIGN          cosign binary to use (default: cosign)

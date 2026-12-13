@@ -4,7 +4,7 @@
 	import { goto } from '$app/navigation';
 	import { providers, type RegistryProvider } from '$lib/api/client';
 	import { auth } from '$lib/stores/auth.svelte';
-	import { marked } from 'marked';
+	import Readme from '$lib/components/Readme.svelte';
 
 	let provider = $state<RegistryProvider | null>(null);
 	let allPlatforms = $state<RegistryProvider[]>([]);
@@ -19,11 +19,6 @@
 		if (!provider) return '';
 		const host = typeof window !== 'undefined' ? window.location.hostname : 'crucible.example.com';
 		return `terraform {\n  required_providers {\n    ${provider.type} = {\n      source  = "${host}/${provider.namespace}/${provider.type}"\n      version = "~> ${provider.version}"\n    }\n  }\n}`;
-	});
-
-	const readmeHtml = $derived(() => {
-		if (!provider?.readme) return '';
-		return marked.parse(provider.readme) as string;
 	});
 
 	onMount(async () => {
@@ -129,9 +124,7 @@
 		{#if provider.readme}
 			<div class="bg-zinc-900 border border-zinc-700 rounded-lg p-5">
 				<h2 class="text-sm font-medium text-zinc-300 mb-3">README</h2>
-				<div class="prose prose-invert prose-sm max-w-none text-zinc-300">
-					{@html readmeHtml()}
-				</div>
+				<Readme source={provider.readme} />
 			</div>
 		{/if}
 	{/if}

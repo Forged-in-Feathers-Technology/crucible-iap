@@ -31,6 +31,10 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     env_file: .env
+    # Derived from CADDY_ACME_EMAIL so a blank value starts Caddy with self-signed
+    # certificates instead of failing to parse; there is nothing new to set in .env.
+    environment:
+      CRUCIBLE_CADDY_TLS: "${CADDY_ACME_EMAIL:+email }${CADDY_ACME_EMAIL:-local_certs}"
     depends_on:
       - crucible-api
       - crucible-ui

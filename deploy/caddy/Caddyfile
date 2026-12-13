@@ -1,7 +1,9 @@
 {
-	# Set email for Let's Encrypt production TLS.
-	# Leave blank to use self-signed certs (fine for internal/dev).
-	email {$CADDY_ACME_EMAIL}
+	# docker-compose.yml sets CRUCIBLE_CADDY_TLS from CADDY_ACME_EMAIL in .env:
+	# `email <address>` (Let's Encrypt certificates) when it is set, `local_certs`
+	# (self-signed certificates from Caddy's local CA, fine for internal and dev)
+	# when it is blank or missing. Set CADDY_ACME_EMAIL, never CRUCIBLE_CADDY_TLS.
+	{$CRUCIBLE_CADDY_TLS:local_certs}
 
 	# Uncomment to use a custom ACME server (e.g. Step-CA for internal PKI)
 	# acme_ca https://ca.internal/acme/acme/directory

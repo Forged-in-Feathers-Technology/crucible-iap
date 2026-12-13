@@ -115,6 +115,10 @@ jobs:
         working-directory: ui
         run: pnpm svelte-check
 
+      - name: Unit tests
+        working-directory: ui
+        run: pnpm exec vitest run
+
       - name: Build
         working-directory: ui
         run: pnpm build

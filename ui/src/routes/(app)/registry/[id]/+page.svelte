@@ -4,7 +4,7 @@
 	import { goto } from '$app/navigation';
 	import { registry, type RegistryModule } from '$lib/api/client';
 	import { auth } from '$lib/stores/auth.svelte';
-	import { marked } from 'marked';
+	import Readme from '$lib/components/Readme.svelte';
 
 	let mod = $state<RegistryModule | null>(null);
 	let allVersions = $state<RegistryModule[]>([]);
@@ -19,11 +19,6 @@
 		if (!mod) return '';
 		const host = typeof window !== 'undefined' ? window.location.hostname : 'crucible.example.com';
 		return `module "${mod.name}" {\n  source  = "${host}/${mod.namespace}/${mod.name}/${mod.provider}"\n  version = "~> ${mod.version}"\n}`;
-	});
-
-	const readmeHtml = $derived(() => {
-		if (!mod?.readme) return '';
-		return marked.parse(mod.readme) as string;
 	});
 
 	onMount(async () => {
@@ -109,9 +104,7 @@
 		{#if mod.readme}
 			<div class="bg-zinc-900 border border-zinc-700 rounded-lg p-5">
 				<h2 class="text-sm font-medium text-zinc-300 mb-3">README</h2>
-				<div class="prose prose-invert prose-sm max-w-none text-zinc-300">
-					{@html readmeHtml()}
-				</div>
+				<Readme source={mod.readme} />
 			</div>
 		{/if}
 

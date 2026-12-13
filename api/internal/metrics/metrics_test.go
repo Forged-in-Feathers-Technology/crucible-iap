@@ -3,9 +3,12 @@ package metrics
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/labstack/echo/v4"
 	prom_testutil "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/ponack/crucible-iap/internal/testutil"
 )
@@ -134,5 +137,32 @@ func TestPollWorkerPoolGauges_SkipsDisabledPools(t *testing.T) {
 
 	if got := prom_testutil.ToFloat64(WorkerPoolQueueDepth.WithLabelValues(poolID, "disabled")); got != 0 {
 		t.Errorf("disabled pool: queue_depth = %v, want 0 (excluded from scrape)", got)
+	}
+}
+
+func TestMiddleware_SkipsGrafanaCheck(t *testing.T) {
+	e := echo.New()
+	e.Use(Middleware())
+	e.GET("/auth/grafana-check", func(c echo.Context) error { return c.NoContent(http.StatusNoContent) })
+	e.GET("/metrics-test-other", func(c echo.Context) error { return c.NoContent(http.StatusNoContent) })
+
+	count := func(path string) float64 {
+		return prom_testutil.ToFloat64(httpRequestsTotal.WithLabelValues(http.MethodGet, path, "204"))
+	}
+	checkBefore, otherBefore := count("/auth/grafana-check"), count("/metrics-test-other")
+
+	for _, path := range []string{"/auth/grafana-check", "/metrics-test-other"} {
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("%s status = %d, want 204", path, rec.Code)
+		}
+	}
+
+	if got := count("/auth/grafana-check") - checkBefore; got != 0 {
+		t.Errorf("gate check was counted %v time(s), want 0", got)
+	}
+	if got := count("/metrics-test-other") - otherBefore; got != 1 {
+		t.Errorf("other route counted %v time(s), want 1", got)
 	}
 }

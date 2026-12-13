@@ -48,6 +48,8 @@ Crucible runs infrastructure automation jobs on your behalf. The principal threa
 | Runner JWT | Job duration | `runner` | Container → API callbacks only |
 | Stack token | Until revoked | — | Terraform state backend HTTP Basic auth |
 
+**Grafana gate cookie.** `crucible_grafana` lets a signed-in user open `/grafana`. It is `Path=/grafana`, `HttpOnly`, `SameSite=Strict` and `Secure`, lives 15 minutes, is issued at sign-in and on refresh, and is cleared at sign-out. It is a JWT with its own audience (`grafana`) signed with a key derived from `CRUCIBLE_SECRET_KEY`, so it is never accepted by the API: the JWT middleware refuses every token that carries an audience. Grafana never sees it, because the proxy strips the `Cookie` header before the request reaches Grafana.
+
 Runner JWTs are issued per-job and include the `stack_id` claim, validated on every callback. A compromised runner container cannot access other stacks.
 
 ### Password storage
@@ -167,7 +169,8 @@ Internet
     ▼
 Caddy (frontend network)
     ├── /auth, /api, /health  → crucible-api (frontend + backend networks)
-    ├── /grafana              → grafana      (frontend + backend networks)
+    ├── /grafana              → grafana      (frontend + backend networks; gated by the
+    │                                           Crucible session through forward_auth, Cookie stripped)
     └── /*                   → crucible-ui  (frontend network only)
 
 crucible-api (backend network)
@@ -205,7 +208,8 @@ Before exposing Crucible to the internet:
 - [ ] `CRUCIBLE_SECRET_KEY` is at least 32 random characters (`openssl rand -hex 32`)
 - [ ] `POSTGRES_PASSWORD` is strong and not a default value
 - [ ] `MINIO_SECRET_KEY` is strong and not a default value
-- [ ] `GRAFANA_ADMIN_PASSWORD` is changed from `changeme`
+- [ ] Grafana's own login stays off (the default), or is re-enabled only with a strong password of your own
+- [ ] `CRUCIBLE_GRAFANA_EXPOSE` stays `127.0.0.1` unless a firewall limits that port to the proxy, and an external proxy applies the Grafana gate snippet from `deploy/proxy-examples`
 - [ ] `LOCAL_AUTH_PASSWORD` (if used) is strong
 - [ ] `CADDY_ACME_EMAIL` is set for Let's Encrypt production certificates
 - [ ] `/metrics` is not reachable from the public internet (verified: not proxied by Caddy)

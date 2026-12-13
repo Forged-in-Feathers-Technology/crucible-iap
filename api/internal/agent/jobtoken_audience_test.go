@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package agent
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/labstack/echo/v4"
+	"github.com/ponack/crucible-iap/internal/auth"
+	"github.com/ponack/crucible-iap/internal/config"
+)
+
+// A runner job token carries aud "runner" and must never authenticate an API request:
+// JWTMiddleware refuses it through both the Bearer header and ?token=.
+func TestIssueJobToken_RefusedByJWTMiddleware(t *testing.T) {
+	cfg := &config.Config{
+		SecretKey:               "0123456789abcdef0123456789abcdef0123456789abcdef", // 48 characters
+		RunnerJobTimeoutMinutes: 30,
+	}
+	issuer := &Handler{cfg: cfg}
+	token, err := issuer.issueJobToken("run-1", "stack-1")
+	if err != nil {
+		t.Fatalf("issueJobToken: %v", err)
+	}
+
+	for _, form := range []string{"bearer", "query"} {
+		t.Run(form, func(t *testing.T) {
+			e := echo.New()
+			called := false
+			e.GET("/x", func(c echo.Context) error {
+				called = true
+				return c.NoContent(http.StatusNoContent)
+			}, auth.JWTMiddleware(cfg.SecretKey))
+
+			target := "/x"
+			if form == "query" {
+				target += "?token=" + token
+			}
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			if form == "bearer" {
+				req.Header.Set("Authorization", "Bearer "+token)
+			}
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want 401", rec.Code)
+			}
+			if called {
+				t.Fatal("next handler was called")
+			}
+		})
+	}
+}

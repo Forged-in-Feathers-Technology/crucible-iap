@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { system, type HealthStatus } from '$lib/api/client';
+	import { system, tryRefresh, type HealthStatus } from '$lib/api/client';
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 
@@ -26,8 +26,40 @@
 
 	let health = $state<HealthStatus | null>(null);
 
-	onMount(async () => {
-		try { health = await system.health(); } catch {}
+	let ready = $state(false);
+	let sessionExpired = $state(false);
+
+	// The Grafana gate cookie lives 15 minutes and is reissued by /auth/refresh, so refresh
+	// before the panels mount, every 5 minutes, and when the tab becomes visible again.
+	async function keepAlive() {
+		if (await tryRefresh()) {
+			sessionExpired = false;
+			ready = true;
+		} else {
+			sessionExpired = true;
+		}
+	}
+
+	onMount(() => {
+		(async () => {
+			ready = await tryRefresh();
+			if (!ready) {
+				sessionExpired = true;
+				return;
+			}
+			try {
+				health = await system.health();
+			} catch {}
+		})();
+		const timer = setInterval(keepAlive, 5 * 60 * 1000);
+		const onVisible = () => {
+			if (document.visibilityState === 'visible') keepAlive();
+		};
+		document.addEventListener('visibilitychange', onVisible);
+		return () => {
+			clearInterval(timer);
+			document.removeEventListener('visibilitychange', onVisible);
+		};
 	});
 
 	function panelURL(panelID: number) {
@@ -49,27 +81,34 @@
 		{/if}
 	</div>
 
-	<div class="grid grid-cols-3 gap-4">
-		{#each panels as panel}
-			<div class="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden {panel.cols}">
-				<div class="px-4 py-2 border-b border-zinc-800">
-					<span class="text-xs font-medium text-zinc-400">{panel.title}</span>
+	{#if sessionExpired}
+		<p class="text-sm text-zinc-400">
+			Your session has expired.
+			<a href="/login?next=%2Fmonitoring" class="text-teal-400 hover:text-teal-300">Sign in again</a>
+			to see the panels.
+		</p>
+	{:else if ready}
+		<div class="grid grid-cols-3 gap-4">
+			{#each panels as panel}
+				<div class="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden {panel.cols}">
+					<div class="px-4 py-2 border-b border-zinc-800">
+						<span class="text-xs font-medium text-zinc-400">{panel.title}</span>
+					</div>
+					<iframe
+						src={panelURL(panel.id)}
+						title={panel.title}
+						class="w-full h-52 border-0"
+						loading="lazy"
+					></iframe>
 				</div>
-				<iframe
-					src={panelURL(panel.id)}
-					title={panel.title}
-					class="w-full h-52 border-0"
-					loading="lazy"
-				></iframe>
-			</div>
-		{/each}
-	</div>
+			{/each}
+		</div>
+	{/if}
 
 	<p class="text-xs text-zinc-600">
 		Full dashboard and alerting available in
-		<a href="{grafanaBase}" target="_blank" rel="noopener noreferrer"
+		<a href="{grafanaBase}/" target="_blank" rel="noopener noreferrer"
 			class="text-teal-400 hover:text-teal-300">Grafana</a>.
-		Admin credentials are set via <code class="text-zinc-400">GRAFANA_ADMIN_USER</code> /
-		<code class="text-zinc-400">GRAFANA_ADMIN_PASSWORD</code> in your <code class="text-zinc-400">.env</code>.
+		Access to Grafana follows your Crucible sign-in.
 	</p>
 </div>

@@ -31,6 +31,10 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     env_file: .env
+    # Derived from CADDY_ACME_EMAIL so a blank value starts Caddy with self-signed
+    # certificates instead of failing to parse; there is nothing new to set in .env.
+    environment:
+      CRUCIBLE_CADDY_TLS: "${CADDY_ACME_EMAIL:+email }${CADDY_ACME_EMAIL:-local_certs}"
     depends_on:
       - crucible-api
       - crucible-ui
@@ -223,7 +227,7 @@ services:
 
   # ── Prometheus ────────────────────────────────────────────────────────────────
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.17.0
     restart: unless-stopped
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
@@ -237,13 +241,16 @@ services:
 
   # ── Grafana ───────────────────────────────────────────────────────────────────
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:13.4
     restart: unless-stopped
     environment:
       GF_SERVER_ROOT_URL: "${CRUCIBLE_BASE_URL}/grafana"
       GF_SERVER_SERVE_FROM_SUB_PATH: "true"
-      GF_SECURITY_ADMIN_USER: "${GRAFANA_ADMIN_USER:-admin}"
-      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:-changeme}"
+      # Grafana's own login is off: everyone views through the Crucible sign-in
+      # gate. Admin work uses `grafana cli` in the container (see the operator guide).
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
       GF_SECURITY_ALLOW_EMBEDDING: "true"
@@ -253,6 +260,9 @@ services:
     # can reach it. Set CRUCIBLE_GRAFANA_PORT (default 3001) in .env.
     # With the bundled Caddy, this port is not needed — Caddy reaches Grafana
     # directly on the Docker network.
+    # WARNING: setting CRUCIBLE_GRAFANA_EXPOSE to 0.0.0.0 publishes Grafana with
+    # no sign-in gate, anonymously readable on the LAN, unless a firewall limits
+    # this port to the proxy host.
     ports:
       - "${CRUCIBLE_GRAFANA_EXPOSE:-127.0.0.1}:${CRUCIBLE_GRAFANA_PORT:-3001}:3000"
     volumes:

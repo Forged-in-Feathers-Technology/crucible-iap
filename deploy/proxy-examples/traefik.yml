@@ -9,19 +9,38 @@
 #
 # Add these labels to the crucible-api and crucible-ui services in
 # docker-compose.yml, or place in a separate Traefik file provider config.
+#
+# Grafana access gate (required): the crucible-grafana router sends every /grafana request
+# through the grafana-gate forwardAuth middleware (/auth/grafana-check on the API), so only a
+# signed-in Crucible session reaches Grafana, and strips the Cookie header. Without it Grafana
+# is anonymously readable by anyone who can reach this proxy. See README.md.
 
 # ── File provider config (traefik/dynamic/crucible-iap.yml) ──────────────────
 
 http:
   routers:
     crucible-api:
-      rule: "Host(`crucible.example.com`) && PathPrefix(`/auth`, `/api`, `/health`)"
+      rule: "Host(`crucible.example.com`) && (PathPrefix(`/auth`) || PathPrefix(`/api`) || PathPrefix(`/health`))"
       entryPoints: [websecure]
       service: crucible-api
       tls:
         certResolver: my-tls-resolver
       middlewares:
         - crucible-security-headers
+
+    # Grafana — the explicit priority keeps the catch-all crucible-ui router from taking
+    # /grafana. The headers middleware comes first so a refused request carries them too.
+    crucible-grafana:
+      rule: "Host(`crucible.example.com`) && PathPrefix(`/grafana`)"
+      priority: 100
+      entryPoints: [websecure]
+      service: crucible-grafana
+      tls:
+        certResolver: my-tls-resolver
+      middlewares:
+        - crucible-grafana-headers
+        - grafana-gate
+        - grafana-strip-cookie
 
     crucible-ui:
       rule: "Host(`crucible.example.com`)"
@@ -52,6 +71,12 @@ http:
           - url: "http://127.0.0.1:3000"
         passHostHeader: true
 
+    crucible-grafana:
+      loadBalancer:
+        servers:
+          - url: "http://127.0.0.1:3001"
+        passHostHeader: true
+
   middlewares:
     https-redirect:
       redirectScheme:
@@ -69,13 +94,38 @@ http:
         customResponseHeaders:
           Server: ""
 
+    # Same as crucible-security-headers minus frameDeny: the /monitoring page embeds Grafana
+    # panels as iframes, which X-Frame-Options: DENY would block.
+    crucible-grafana-headers:
+      headers:
+        stsSeconds: 31536000
+        stsIncludeSubdomains: true
+        stsPreload: true
+        contentTypeNosniff: true
+        referrerPolicy: "strict-origin-when-cross-origin"
+        customResponseHeaders:
+          Server: ""
+
+    # Asks the API before every Grafana request: 204 lets it through, 401 (assets) or a
+    # redirect to sign-in (navigation) is returned to the browser as is. The API builds an
+    # absolute sign-in URL because Traefik would resolve a relative one against the API.
+    grafana-gate:
+      forwardAuth:
+        address: "http://127.0.0.1:8080/auth/grafana-check"
+
+    # Grafana must never receive the gate cookie.
+    grafana-strip-cookie:
+      headers:
+        customRequestHeaders:
+          Cookie: ""
+
 # ── Docker label alternative ──────────────────────────────────────────────────
 # If you prefer Docker labels, add these to docker-compose.yml instead:
 #
 # crucible-api:
 #   labels:
 #     - "traefik.enable=true"
-#     - "traefik.http.routers.crucible-api.rule=Host(`crucible.example.com`) && PathPrefix(`/auth`,`/api`,`/health`)"
+#     - "traefik.http.routers.crucible-api.rule=Host(`crucible.example.com`) && (PathPrefix(`/auth`) || PathPrefix(`/api`) || PathPrefix(`/health`))"
 #     - "traefik.http.routers.crucible-api.entrypoints=websecure"
 #     - "traefik.http.routers.crucible-api.tls.certresolver=my-tls-resolver"
 #     - "traefik.http.services.crucible-api.loadbalancer.server.port=8080"
@@ -87,3 +137,20 @@ http:
 #     - "traefik.http.routers.crucible-ui.entrypoints=websecure"
 #     - "traefik.http.routers.crucible-ui.tls.certresolver=my-tls-resolver"
 #     - "traefik.http.services.crucible-ui.loadbalancer.server.port=3000"
+#
+# Grafana (the crucible-grafana router, services and middlewares of the file above as labels;
+# attach them to the grafana service):
+# grafana:
+#   labels:
+#     - "traefik.enable=true"
+#     - "traefik.http.routers.crucible-grafana.rule=Host(`crucible.example.com`) && PathPrefix(`/grafana`)"
+#     - "traefik.http.routers.crucible-grafana.priority=100"
+#     - "traefik.http.routers.crucible-grafana.entrypoints=websecure"
+#     - "traefik.http.routers.crucible-grafana.tls.certresolver=my-tls-resolver"
+#     - "traefik.http.routers.crucible-grafana.middlewares=crucible-grafana-headers,grafana-gate,grafana-strip-cookie"
+#     - "traefik.http.services.crucible-grafana.loadbalancer.server.port=3000"
+#     - "traefik.http.middlewares.grafana-gate.forwardauth.address=http://crucible-api:8080/auth/grafana-check"
+#     - "traefik.http.middlewares.grafana-strip-cookie.headers.customrequestheaders.Cookie="
+#     - "traefik.http.middlewares.crucible-grafana-headers.headers.stsseconds=31536000"
+#     - "traefik.http.middlewares.crucible-grafana-headers.headers.contenttypenosniff=true"
+#     - "traefik.http.middlewares.crucible-grafana-headers.headers.referrerpolicy=strict-origin-when-cross-origin"

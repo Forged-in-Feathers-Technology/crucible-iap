@@ -83,9 +83,11 @@ jobs:
     steps:
       - name: Install Crucible CLI
         run: |
-          curl -sSLO https://github.com/Forged-in-Feathers-Technology/crucible-iap/releases/latest/download/crucible-linux-amd64
-          chmod +x crucible-linux-amd64
-          sudo mv crucible-linux-amd64 /usr/local/bin/crucible
+          curl -fLO https://github.com/Forged-in-Feathers-Technology/crucible-iap/releases/latest/download/crucible_linux_amd64
+          curl -fLO https://github.com/Forged-in-Feathers-Technology/crucible-iap/releases/latest/download/checksums.txt
+          sha256sum -c --ignore-missing checksums.txt
+          chmod +x crucible_linux_amd64
+          sudo mv crucible_linux_amd64 /usr/local/bin/crucible
 
       - name: Trigger tracked run
         env:
@@ -108,7 +110,7 @@ jobs:
           crucible runs status "$RUN_ID" --watch
 ```
 
-> **Note on the CLI binary URL:** Pre-built CLI binaries aren't published yet (the CLI ships as source in [`api/cmd/crucible/`](../../api/cmd/crucible)). Until pre-built releases are available, either build from source in the workflow or substitute the curl commands below with direct API calls. See the [CLI guide](cli.md#install) for build steps.
+Pre-built CLI binaries are available from v0.10.0. See the [CLI guide](cli.md#install) for checksum and signature verification.
 
 Pure curl version (no CLI install):
 

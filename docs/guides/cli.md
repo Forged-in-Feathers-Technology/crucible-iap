@@ -11,7 +11,49 @@ Crucible ships with a command-line client for triggering runs, checking status, 
 
 ## Install
 
-The CLI source lives at [`api/cmd/crucible/`](../../api/cmd/crucible) in this repository. Build it yourself:
+### Pre-built binaries (v0.10.0 and later)
+
+Choose the asset for your platform.
+
+| Platform | amd64 | arm64 |
+| --- | --- | --- |
+| Linux | `crucible_linux_amd64` | `crucible_linux_arm64` |
+| macOS | `crucible_darwin_amd64` | `crucible_darwin_arm64` |
+
+Download the binary and its checksums in a fresh directory. Set `ASSET` to the filename for your platform.
+
+```bash
+VERSION=v0.10.0
+ASSET=crucible_linux_amd64
+BASE="https://github.com/Forged-in-Feathers-Technology/crucible-iap/releases/download/$VERSION"
+curl -fLO "$BASE/$ASSET" && curl -fLO "$BASE/checksums.txt"
+```
+
+### Verify the signature
+
+Use cosign 2.6.3 or newer. A valid signature and matching checksum verify that the binary came from this repository's release workflow at the selected tag. See [Verifying images](../security.md#verifying-images) for container images.
+
+```bash
+curl -fLO "$BASE/checksums.txt.sigstore.json" &&
+  cosign verify-blob --bundle checksums.txt.sigstore.json \
+    --certificate-identity "https://github.com/Forged-in-Feathers-Technology/crucible-iap/.github/workflows/ci.yml@refs/tags/$VERSION" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+```
+
+Once signature verification succeeds, check the downloaded binary and install it. On macOS, use `shasum -a 256 -c --ignore-missing checksums.txt` in place of the first command.
+
+```bash
+sha256sum -c --ignore-missing checksums.txt &&
+  chmod +x "$ASSET" &&
+  sudo mv "$ASSET" /usr/local/bin/crucible &&
+  crucible --version
+```
+
+The CLI prints the release version. If you downloaded the binary with a browser on macOS and Gatekeeper quarantined it, verify it first and then run `xattr -d com.apple.quarantine /usr/local/bin/crucible`.
+
+### Build from source
+
+Use Go 1.26 or newer to build the CLI for Windows or other platforms from [`api/cmd/crucible/`](../../api/cmd/crucible).
 
 ```bash
 git clone https://github.com/Forged-in-Feathers-Technology/crucible-iap.git
@@ -25,8 +67,6 @@ Verify:
 ```bash
 crucible --version
 ```
-
-Pre-built binaries for common platforms are on the roadmap — for now build from source. Go 1.26+ required.
 
 ---
 

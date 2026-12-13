@@ -139,9 +139,9 @@ Crucible will:
 - Run database migrations automatically on first start
 - Provision TLS via Let's Encrypt (set `CADDY_ACME_EMAIL` for production)
 - Be available at `https://crucible.example.com`
-- Expose Grafana at `https://crucible.example.com/grafana`
+- Expose Grafana at `https://crucible.example.com/grafana`, for signed-in Crucible users only
 
-Set `GRAFANA_ADMIN_PASSWORD` before exposing Grafana publicly.
+Grafana has no login of its own. It opens only with a signed-in Crucible session; see [Grafana access](#grafana-access).
 
 ### 4. External reverse proxy
 
@@ -195,9 +195,8 @@ Check the result after any proxy change: log in from another machine and confirm
 | `RUNNER_JOB_TIMEOUT_MINUTES` | no | `60` | Per-job hard timeout |
 | `RUNNER_MEMORY_LIMIT` | no | `2g` | Memory cap per runner container |
 | `RUNNER_CPU_LIMIT` | no | `1.0` | CPU cap per runner container |
-| `GRAFANA_ADMIN_USER` | no | `admin` | Grafana admin username |
-| `GRAFANA_ADMIN_PASSWORD` | no | `changeme` | **Change this** |
-| `CADDY_ACME_EMAIL` | no | — | Let's Encrypt email; blank = self-signed |
+| `CRUCIBLE_GRAFANA_EXPOSE` | no | `127.0.0.1` | Host address Grafana's port is published on. **`0.0.0.0` makes Grafana anonymously readable on your network** unless a firewall limits the port to the proxy. See [Grafana access](#grafana-access) |
+| `CADDY_ACME_EMAIL` | no | — | Blank = self-signed certificates from Caddy's local CA; an address = Let's Encrypt certificates with that email |
 | `CRUCIBLE_INSTANCE_ADMIN_EMAIL` | no | — | Email of the user who receives `is_instance_admin` on first login |
 | `CRUCIBLE_DISABLE_PERSONAL_ORGS` | no | `false` | Set `true` to skip auto-creating a personal org on login (MSP mode) |
 | `TRUSTED_PROXIES` | no | — (loopback, link-local and private ranges) | Comma-separated CIDRs of proxies trusted to report the client in `X-Forwarded-For`; replaces the default when set. See [Client IP and trusted proxies](#client-ip-and-trusted-proxies) |
@@ -677,9 +676,10 @@ Validation results appear in the stack detail → **Validation** tab. Status cha
 
 ## Upgrading
 
-Crucible runs database migrations automatically on startup. Upgrading is:
+Crucible runs database migrations automatically on startup. Configuration lives in the checkout (`deploy/caddy/Caddyfile`, `docker-compose.yml`), so update the checkout to the release tag first. Pulling images alone does not apply the Grafana gate.
 
 ```bash
+git fetch --tags && git checkout <tag>
 docker compose pull
 docker compose up -d
 ```
@@ -687,6 +687,8 @@ docker compose up -d
 Pull the new image first — the migration files are embedded in the binary, so the new image must be running before migrations are applied. Zero-downtime rolling upgrades are not yet supported — expect a few seconds of downtime during restart.
 
 **Before upgrading:** read the release notes for breaking changes to `.env` variables.
+
+A blank `CADDY_ACME_EMAIL` used to stop the bundled Caddy from starting. From v0.9.11 it starts with self-signed certificates from Caddy's local CA, and a set email works as before. There is nothing new to set: `docker-compose.yml` derives `CRUCIBLE_CADDY_TLS` from `CADDY_ACME_EMAIL`, so do not set `CRUCIBLE_CADDY_TLS` in `.env`.
 
 ### Runner image refresh
 
@@ -961,7 +963,37 @@ restore the state as above. Pull the current runner image to get the readable me
 
 ## Monitoring
 
-Crucible ships Prometheus and Grafana. Access Grafana at `/grafana` (default credentials in `.env`).
+Crucible ships Prometheus and Grafana. Open Grafana at `/grafana` while signed in to Crucible; see [Grafana access](#grafana-access).
+
+### Grafana access
+
+Grafana serves dashboards (stack names, run counts, metrics), so it must not be readable without signing in.
+
+- **The gate.** Every request under `/grafana/` is checked against your Crucible session. The check uses a cookie named `crucible_grafana`, scoped to `/grafana`, set when you sign in, renewed when your session refreshes and cleared when you sign out. Any signed-in user can open Grafana. Without the cookie, assets and API calls get `401`, and opening Grafana in a new tab sends you through sign-in and back.
+- **Grafana's own login is off.** The compose file turns off Grafana's login form, basic auth and initial admin creation, and sets no admin user or password. A new install has no Grafana admin at all, and an existing install's old password stops working after the upgrade.
+- **External proxies must apply the gate.** The bundled Caddy does it for you. If you run your own Caddy, nginx or Traefik, copy the gate from [`deploy/proxy-examples`](../deploy/proxy-examples/README.md#grafana-access-gate-required), or Grafana is anonymously readable by anyone who can reach it.
+- **Keep `CRUCIBLE_GRAFANA_EXPOSE` at `127.0.0.1`** unless your proxy runs on another host. Setting it to `0.0.0.0` publishes Grafana with no gate, so anyone on your network can read it anonymously unless a firewall limits that port to the proxy host.
+- **Grafana is pinned** to version 13.4 (and Prometheus to v3.17.0), so a new major version cannot change these settings.
+
+**Admin work (existing installs).** Grafana's admin tasks use its command line inside the container. To set an admin password on a volume that already has the old admin:
+
+```bash
+docker compose exec grafana grafana cli admin reset-admin-password '<a new strong password>'
+```
+
+Make a password with `openssl rand -base64 24`. The old password cannot be used while the login is off, and the reset replaces it anyway. Crucible never resets it for you on upgrade. On a fresh volume there is no admin, and the command prints "Admin user cannot be found".
+
+**Turning Grafana's login back on.** Only do this with your own strong password. Put this in `docker-compose.override.yml` next to `docker-compose.yml`:
+
+```yaml
+services:
+  grafana:
+    environment:
+      GF_AUTH_DISABLE_LOGIN_FORM: "false"
+      GF_AUTH_BASIC_ENABLED: "true"
+```
+
+Then run the reset command above (for a volume that already has the admin) and `docker compose up -d grafana`. On a fresh volume there is no admin to reset. Before the first start, also add `GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "false"` and `GF_SECURITY_ADMIN_PASSWORD: "<your strong password>"` to the same override file. Grafana rejects weak passwords.
 
 ### Key metrics
 
@@ -1188,7 +1220,7 @@ docker network ls | grep crucible-runner
 
 Verify Prometheus is scraping:
 
-- Open `https://crucible.example.com/grafana`
+- Open `https://crucible.example.com/grafana`. A JSON `unauthorized` in a panel means the Grafana gate cookie expired; reload the Monitoring page or sign in again
 - Go to **Explore** → select **Prometheus** datasource → query `up`
 - If no data, check: `docker compose logs prometheus`
 

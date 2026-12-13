@@ -257,10 +257,14 @@ jobs:
       packages: write
       id-token: write
     outputs:
+      api-digest: ${{ steps.build-api.outputs.digest }}
+      ui-digest: ${{ steps.build-ui.outputs.digest }}
       runner-digest: ${{ steps.build-runner.outputs.digest }}
+      agent-digest: ${{ steps.build-agent.outputs.digest }}
       tags-api: ${{ steps.meta-api.outputs.tags }}
       tags-ui: ${{ steps.meta-ui.outputs.tags }}
       tags-runner: ${{ steps.meta-runner.outputs.tags }}
+      tags-agent: ${{ steps.meta-agent.outputs.tags }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5
         with:
@@ -321,7 +325,19 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
 
+      - name: Agent image metadata
+        id: meta-agent
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051  # v5
+        with:
+          images: ghcr.io/forged-in-feathers-technology/crucible-agent
+          tags: |
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=edge,enable=${{ github.ref == 'refs/heads/main' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
       - name: Build and push API image
+        id: build-api
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6
         with:
           context: .
@@ -334,6 +350,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Build and push UI image
+        id: build-ui
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6
         with:
           context: .
@@ -356,10 +373,26 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # amd64 only (D-04): the agent talks to the host Docker daemon and arm64
+      # images are out of scope for this release.
+      - name: Build and push agent image
+        id: build-agent
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6
+        with:
+          context: .
+          file: deploy/Dockerfile.agent
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta-agent.outputs.tags }}
+          labels: ${{ steps.meta-agent.outputs.labels }}
+          build-args: VERSION=${{ steps.version.outputs.value }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
   # Temporary: the repo moved from ponack to Forged-in-Feathers-Technology, but
   # container packages do not move with a repository. Installs created before the
-  # move still pull ghcr.io/ponack/*, so copy each published tag there for a few
-  # releases. Deliberately not a dependency of `release`: a legacy-copy failure
+  # move still pull ghcr.io/ponack/*, so copy each published tag (API, UI, runner
+  # and agent) there for a few releases. Deliberately not a dependency of `release`: a legacy-copy failure
   # must be visible, but must not block the release itself.
   legacy-images:
     name: Copy images to legacy registry path
@@ -395,9 +428,10 @@ jobs:
           TAGS_API: ${{ needs.docker.outputs.tags-api }}
           TAGS_UI: ${{ needs.docker.outputs.tags-ui }}
           TAGS_RUNNER: ${{ needs.docker.outputs.tags-runner }}
+          TAGS_AGENT: ${{ needs.docker.outputs.tags-agent }}
         run: |
           set -euo pipefail
-          printf '%s\n' "$TAGS_API" "$TAGS_UI" "$TAGS_RUNNER" | while read -r src; do
+          printf '%s\n' "$TAGS_API" "$TAGS_UI" "$TAGS_RUNNER" "$TAGS_AGENT" | while read -r src; do
             [[ -n "$src" ]] || continue
             dst="${src/#ghcr.io\/forged-in-feathers-technology\//ghcr.io/ponack/}"
             if [[ "$dst" == "$src" ]]; then

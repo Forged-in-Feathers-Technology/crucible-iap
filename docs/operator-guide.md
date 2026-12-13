@@ -690,6 +690,14 @@ Pull the new image first — the migration files are embedded in the binary, so 
 
 A blank `CADDY_ACME_EMAIL` used to stop the bundled Caddy from starting. From v0.9.11 it starts with self-signed certificates from Caddy's local CA, and a set email works as before. There is nothing new to set: `docker-compose.yml` derives `CRUCIBLE_CADDY_TLS` from `CADDY_ACME_EMAIL`, so do not set `CRUCIBLE_CADDY_TLS` in `.env`.
 
+### Image path moved to the organisation
+
+From v0.10.0, the Compose files and default image settings use `ghcr.io/forged-in-feathers-technology`. Installs using the legacy `ghcr.io/ponack` path continue to receive every release with the same image digests.
+
+To move an existing install, update the checkout to pick up the Compose files. Update any `RUNNER_DEFAULT_IMAGE` in your `.env` and any per-stack runner image overrides that reference the legacy path. Migration 085 updates the runner image stored in Settings only when it exactly matches the old default.
+
+Use the organisation path to check image signatures and SBOM attestations, including when you pulled an image from the legacy path. See [Verifying images](security.md#verifying-images).
+
 ### Runner image refresh
 
 Runs execute in the runner image, so an upgrade only takes effect once the new runner image is on the Docker host. The worker and every agent handle this for you:

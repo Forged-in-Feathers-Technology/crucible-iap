@@ -189,3 +189,200 @@ func TestRefresh_ReissuesGrafanaCookie(t *testing.T) {
 		t.Fatalf("MaxAge = %d", ck.MaxAge)
 	}
 }
+
+func TestVerifyGrafanaToken_RejectsForeignTokens(t *testing.T) {
+	h := NewHandler(testConfig(), nil)
+	secret := []byte(testSecret)
+	now := time.Now()
+	valid := func() jwt.RegisteredClaims {
+		return jwt.RegisteredClaims{
+			Subject:   "user-1",
+			Issuer:    "crucible",
+			Audience:  []string{"grafana"},
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(now.Add(time.Minute)),
+		}
+	}
+	with := func(mod func(*jwt.RegisteredClaims)) jwt.RegisteredClaims {
+		c := valid()
+		mod(&c)
+		return c
+	}
+	sign := func(method jwt.SigningMethod, claims jwt.Claims, key any) string {
+		s, err := jwt.NewWithClaims(method, claims).SignedString(key)
+		if err != nil {
+			t.Fatalf("sign: %v", err)
+		}
+		return s
+	}
+
+	fresh, err := h.issueGrafanaToken("user-1")
+	if err != nil {
+		t.Fatalf("issueGrafanaToken: %v", err)
+	}
+	refresh, err := h.issueRefreshToken("user-1")
+	if err != nil {
+		t.Fatalf("issueRefreshToken: %v", err)
+	}
+	access := signHS256(t, &Claims{
+		UserID: "user-1", OrgID: "org-1",
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer: "crucible", ExpiresAt: jwt.NewNumericDate(now.Add(time.Minute)),
+		},
+	}, secret)
+	runner := signHS256(t, jwt.MapClaims{
+		"run_id": "run-1", "iss": "crucible", "aud": []string{"runner"},
+		"exp": now.Add(time.Hour).Unix(),
+	}, secret)
+
+	cases := []struct {
+		name  string
+		token string
+		want  bool
+	}{
+		{"fresh_gate_token", fresh, true},
+		{"expired", signHS256(t, with(func(c *jwt.RegisteredClaims) {
+			c.ExpiresAt = jwt.NewNumericDate(now.Add(-time.Minute))
+		}), h.grafanaKey), false},
+		{"no_expiry", signHS256(t, with(func(c *jwt.RegisteredClaims) { c.ExpiresAt = nil }), h.grafanaKey), false},
+		{"raw_secret_key", signHS256(t, valid(), secret), false},
+		{"access_token", access, false},
+		{"refresh_token", refresh, false},
+		{"runner_token", runner, false},
+		{"wrong_audience", signHS256(t, with(func(c *jwt.RegisteredClaims) {
+			c.Audience = []string{"refresh"}
+		}), h.grafanaKey), false},
+		{"hs512", sign(jwt.SigningMethodHS512, valid(), h.grafanaKey), false},
+		{"alg_none", sign(jwt.SigningMethodNone, valid(), jwt.UnsafeAllowNoneSignatureType), false},
+		{"empty_subject", signHS256(t, with(func(c *jwt.RegisteredClaims) { c.Subject = "" }), h.grafanaKey), false},
+		{"wrong_issuer", signHS256(t, with(func(c *jwt.RegisteredClaims) { c.Issuer = "someone-else" }), h.grafanaKey), false},
+		{"garbage", "not.a.jwt", false},
+		{"empty", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := h.verifyGrafanaToken(tc.token); got != tc.want {
+				t.Fatalf("verifyGrafanaToken = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGrafanaCheck_Verdicts(t *testing.T) {
+	newHandler := func(uiBase string) *Handler {
+		cfg := testConfig()
+		cfg.BaseURL = "http://crucible.test"
+		cfg.UIBaseURL = uiBase
+		return NewHandler(cfg, nil)
+	}
+	h := newHandler("")
+	valid, err := h.issueGrafanaToken("user-1")
+	if err != nil {
+		t.Fatalf("issueGrafanaToken: %v", err)
+	}
+	expired := signHS256(t, jwt.RegisteredClaims{
+		Subject: "user-1", Issuer: "crucible", Audience: []string{"grafana"},
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(-time.Minute)),
+	}, h.grafanaKey)
+
+	const loginNext = "/login?next=%2Fgrafana%2Fd%2Fx%3Fy%3D1"
+	cases := []struct {
+		name         string
+		h            *Handler
+		cookie       string
+		headers      map[string]string
+		wantCode     int
+		wantLocation string
+		wantBody     string
+	}{
+		{name: "valid_cookie", h: h, cookie: valid, wantCode: http.StatusNoContent},
+		{name: "no_cookie_api_request", h: h, wantCode: http.StatusUnauthorized, wantBody: `{"error":"unauthorized"}`},
+		{
+			name: "no_cookie_fetch_dest_document", h: h,
+			headers:  map[string]string{"Sec-Fetch-Dest": "document", "X-Forwarded-Uri": "/grafana/d/x?y=1"},
+			wantCode: http.StatusFound, wantLocation: "http://crucible.test" + loginNext,
+		},
+		{
+			name: "no_cookie_fetch_mode_navigate", h: h,
+			headers:  map[string]string{"Sec-Fetch-Mode": "navigate", "X-Forwarded-Uri": "/grafana/d/x?y=1"},
+			wantCode: http.StatusFound, wantLocation: "http://crucible.test" + loginNext,
+		},
+		{
+			name: "ui_base_url_wins", h: newHandler("https://ui.crucible.test/"),
+			headers:  map[string]string{"Sec-Fetch-Dest": "document", "X-Forwarded-Uri": "/grafana/d/x?y=1"},
+			wantCode: http.StatusFound, wantLocation: "https://ui.crucible.test" + loginNext,
+		},
+		{
+			name: "expired_cookie_on_navigation", h: h, cookie: expired,
+			headers:  map[string]string{"Sec-Fetch-Dest": "document", "X-Forwarded-Uri": "/grafana/d/x?y=1"},
+			wantCode: http.StatusFound, wantLocation: "http://crucible.test" + loginNext,
+		},
+		{name: "expired_cookie_api_request", h: h, cookie: expired, wantCode: http.StatusUnauthorized, wantBody: `{"error":"unauthorized"}`},
+		{
+			name: "hostile_forwarded_uri", h: h,
+			headers:  map[string]string{"Sec-Fetch-Dest": "document", "X-Forwarded-Uri": "//evil.example/x"},
+			wantCode: http.StatusFound, wantLocation: "http://crucible.test/login?next=%2Fgrafana%2F",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := echo.New()
+			req := httptest.NewRequest(http.MethodGet, "/auth/grafana-check", nil)
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			if tc.cookie != "" {
+				req.AddCookie(&http.Cookie{Name: "crucible_grafana", Value: tc.cookie})
+			}
+			rec := httptest.NewRecorder()
+			if err := tc.h.GrafanaCheck(e.NewContext(req, rec)); err != nil {
+				t.Fatalf("GrafanaCheck: %v", err)
+			}
+			if rec.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.wantCode)
+			}
+			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+				t.Fatalf("Cache-Control = %q, want no-store", got)
+			}
+			if got := rec.Header().Get("Location"); got != tc.wantLocation {
+				t.Fatalf("Location = %q, want %q", got, tc.wantLocation)
+			}
+			if body := strings.TrimSpace(rec.Body.String()); body != tc.wantBody {
+				t.Fatalf("body = %q, want %q", body, tc.wantBody)
+			}
+		})
+	}
+}
+
+func TestSafeGrafanaPath_Table(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"protocol_relative", "//evil.example", "/grafana/"},
+		{"absolute_url", "https://evil.example", "/grafana/"},
+		{"prefix_lookalike", "/grafanax", "/grafana/"},
+		{"double_slash_inside", "/grafana//evil", "/grafana/"},
+		{"dot_dot", "/grafana/../api/v1", "/grafana/"},
+		{"encoded_dot_dot", "/grafana/%2e%2e/x", "/grafana/"},
+		{"encoded_slash", "/grafana/%2fevil", "/grafana/"},
+		{"encoded_backslash", "/grafana/%5cevil", "/grafana/"},
+		{"backslash", "/grafana\\evil", "/grafana/"},
+		{"control_character", "/grafana/\x01x", "/grafana/"},
+		{"newline", "/grafana/x\ny", "/grafana/"},
+		{"too_long", "/grafana/" + strings.Repeat("a", 3000), "/grafana/"},
+		{"empty", "", "/grafana/"},
+		{"other_app_path", "/api/v1/stacks", "/grafana/"},
+		{"bare_grafana_kept", "/grafana", "/grafana"},
+		{"trailing_slash_kept", "/grafana/", "/grafana/"},
+		{"dashboard_with_query_kept", "/grafana/d/x?y=1", "/grafana/d/x?y=1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := safeGrafanaPath(tc.in); got != tc.want {
+				t.Fatalf("safeGrafanaPath(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}

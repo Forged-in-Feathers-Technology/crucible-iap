@@ -2,8 +2,8 @@
 <html lang="en" class="dark">
 	<head>
 		<meta charset="utf-8" />
-		<!-- Resolve theme before first paint to avoid flash of wrong theme -->
-		<script>
+		<!-- Resolve theme before first paint. SvelteKit supplies the CSP nonce. -->
+		<script nonce="%sveltekit.nonce%">
 			(function () {
 				try {
 					var s = localStorage.getItem('theme');

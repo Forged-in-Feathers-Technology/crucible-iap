@@ -144,11 +144,14 @@ services:
   # ── External worker agent (optional) ─────────────────────────────────────────
   # Activate with: docker compose --profile worker-agent up -d
   # Create a worker pool in the UI first (Worker Pools → New pool) and paste
-  # the one-time token into CRUCIBLE_AGENT_POOL_TOKEN in .env.
+  # the one-time token into CRUCIBLE_POOL_TOKEN in .env.agent.
   crucible-agent:
     image: ghcr.io/forged-in-feathers-technology/crucible-agent:latest
     restart: unless-stopped
     profiles: ["worker-agent"]
+    # The distroless agent runs as nonroot: set DOCKER_GID in .env to the group that owns /var/run/docker.sock.
+    group_add:
+      - "${DOCKER_GID:-999}"
     env_file:
       - path: .env.agent
         required: false  # skip validation when not using the worker-agent profile

@@ -4,9 +4,10 @@ name: crucible-agent
 #
 # Drop this file and .env.agent on any host with Docker access, fill in
 # CRUCIBLE_API_URL, CRUCIBLE_ORG_ID, and CRUCIBLE_POOL_TOKEN in .env.agent,
-# then run:
+# set DOCKER_GID to the socket group, then run:
 #
-#   docker compose -f docker-compose.agent.yml up -d
+#   docker compose --env-file .env.agent -f docker-compose.agent.yml up -d
+# --env-file supplies DOCKER_GID for group_add interpolation.
 #
 # Create a worker pool first in the Crucible UI (Worker Pools → New pool)
 # to obtain a pool token. Full setup guide:
@@ -16,6 +17,9 @@ services:
   crucible-agent:
     image: ghcr.io/forged-in-feathers-technology/crucible-agent:latest
     restart: unless-stopped
+    # The distroless agent runs as nonroot. Set DOCKER_GID to the group that owns the Docker socket.
+    group_add:
+      - "${DOCKER_GID:-999}"
     env_file:
       - .env.agent
     volumes:

@@ -13,6 +13,12 @@
 #   (default 3001). Add the handle block below and point it at that port.
 #   Prometheus is NEVER exposed externally — it only scrapes crucible-api
 #   from within the Docker backend network.
+#
+# Grafana access gate (required):
+#   Grafana now needs a signed-in Crucible session. The /grafana/* block asks
+#   the API (/auth/grafana-check) before every request and strips the Cookie
+#   header so Grafana never sees the gate cookie. Without that block Grafana is
+#   anonymously readable by anyone who can reach your proxy. See README.md.
 
 crucible.example.com {
     # Caddy handles TLS automatically via Let's Encrypt.
@@ -39,8 +45,17 @@ crucible.example.com {
 
     # Grafana — served from the host port Grafana is bound to.
     # /metrics is intentionally NOT proxied here.
+    # Every request needs a signed-in Crucible session: Caddy asks the API first
+    # (401 for assets, a sign-in redirect for navigation), and the Cookie header
+    # is stripped before Grafana. Keep this block identical to the bundled
+    # deploy/caddy/Caddyfile apart from the addresses.
     handle /grafana/* {
-        reverse_proxy 127.0.0.1:3001
+        forward_auth 127.0.0.1:8080 {
+            uri /auth/grafana-check
+        }
+        reverse_proxy 127.0.0.1:3001 {
+            header_up -Cookie
+        }
     }
 
     # UI → SvelteKit

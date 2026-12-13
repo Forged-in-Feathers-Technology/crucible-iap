@@ -315,6 +315,11 @@ func JWTMiddleware(secretKey string) echo.MiddlewareFunc {
 			if err != nil {
 				return echo.NewHTTPError(http.StatusUnauthorized, "invalid token")
 			}
+			// Access tokens carry no aud, while refresh, runner and gate tokens each carry
+			// one and must never authenticate an API request (D-03; owner decided broad on 2026-12-12).
+			if len(claims.Audience) > 0 {
+				return echo.NewHTTPError(http.StatusUnauthorized, "invalid token")
+			}
 
 			c.Set("claims", claims)
 			c.Set("userID", claims.UserID)

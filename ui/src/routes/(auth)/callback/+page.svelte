@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { auth } from '$lib/stores/auth.svelte';
 	import { decodeJWTPayload } from '$lib/jwt';
+	import { isHardNavigation, safeNext } from '$lib/safe-next';
 
 	let error = $state<string | null>(null);
 
@@ -34,7 +35,20 @@
 				is_admin: false,
 				is_instance_admin: payload.iadm ?? false
 			});
-			goto('/stacks', { replaceState: true });
+			// Never trust storage: the stored target goes through safeNext again.
+			let stored: string | null = null;
+			try {
+				stored = sessionStorage.getItem('crucible_login_next');
+				sessionStorage.removeItem('crucible_login_next');
+			} catch {
+				// storage unavailable: use the default target
+			}
+			const target = safeNext(stored);
+			if (isHardNavigation(target)) {
+				window.location.assign(target);
+			} else {
+				goto(target, { replaceState: true });
+			}
 		} catch (e) {
 			error = `Failed to parse auth token: ${(e as Error).message}. Please try again.`;
 		}

@@ -4,6 +4,15 @@ Crucible IAP ships with a bundled Caddy container for zero-config TLS. If you
 already run a reverse proxy (nginx, Traefik, HAProxy, your own Caddy instance,
 etc.) you can bypass the bundled one.
 
+## Content security policy
+
+The UI image applies a per-request nonce policy to its pages. The nginx,
+Traefik and standalone Caddy examples pass the UI's policy through unchanged.
+Keep HSTS and frame headers at the proxy. Preserve the UI's
+`Content-Security-Policy` header and omit proxy CSP rules. Browsers enforce
+both policies when a proxy adds one, and a proxy policy can block scripts
+that the UI authorised with its nonce.
+
 ## Quick start
 
 ```bash
@@ -75,7 +84,7 @@ Limit that port to the proxy host with a firewall.
 ## Important: Grafana iframe embedding
 
 The `/monitoring` page embeds Grafana panels as iframes loaded from `/grafana/*`.
-If your proxy sets `X-Frame-Options: DENY` or `Content-Security-Policy: frame-ancestors 'none'` globally, the browser will refuse to render the panels.
+Apply `X-Frame-Options: DENY` outside the Grafana route so browsers can embed the panels. The UI's policy allows same-origin frames.
 
 Apply those headers only to non-Grafana routes. In Caddy:
 

@@ -52,14 +52,11 @@
 		-Server
 	}
 
-	# Framing restrictions applied only to non-Grafana routes.
-	# Grafana panels are embedded as iframes on /monitoring, so X-Frame-Options
-	# and frame-ancestors must not be set on /grafana/* responses — the browser
-	# will refuse to render them if those headers are present.
+	# Grafana panels are embedded on /monitoring and need to allow framing.
+	# SvelteKit supplies the UI's Content-Security-Policy. Pass it through.
 	@notgrafana not path /grafana/*
 	header @notgrafana {
 		X-Frame-Options "DENY"
-		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests"
 	}
 
 	log {

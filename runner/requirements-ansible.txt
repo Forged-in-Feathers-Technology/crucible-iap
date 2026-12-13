@@ -1,10 +1,10 @@
-ansible==11.2.0 \
-    --hash=sha256:5c56d7b9bc9fd85fa20f14f4801e889a45a7ab83bb11776ad759e8fa67510ad4 \
-    --hash=sha256:7cbb3116ad4e499e081b1083d199698dd1be9f70107355396e05c60fc073dfcd
-    # via -r input file containing only ansible==11.2.0 (see docs/operator-guide.md)
-ansible-core==2.18.20 \
-    --hash=sha256:24a5cf92012407d968dc26c4294393c697be224b6aae87fa1d5be1db478205f8 \
-    --hash=sha256:e95474200ec1c42e1c8ddc34000a433cc7e167a342103e21e457787d47f330f5
+ansible==12.3.0 \
+    --hash=sha256:02721f6fb432ddd47f1044ac49b04b5e9ae08890bd427def8df3db1607aeec51 \
+    --hash=sha256:cd156f82fa87f7a899212b0efa9f7ca3a24d609212de9f78428a572eb01e5414
+    # via -r input file containing only ansible==12.3.0 (see docs/operator-guide.md)
+ansible-core==2.19.15 \
+    --hash=sha256:05fa7f0730199b8e0dd9204f258075992143bd51dae71f68965b832a50d422fe \
+    --hash=sha256:076385c72c2a9f721b9f293e9c3cfac8106d7e130d17aadce6952634db50ffff
     # via ansible
 cffi==2.1.1 \
     --hash=sha256:046bfc24911b37851ee1b51aab8bffe713d89c68c6a057b09484ce9fd5f69b4e \
@@ -411,7 +411,7 @@ pyyaml==6.0.4 \
     --hash=sha256:f5c410f9e2ffc9286279a46f2e8c107edaf3b1123510af59c828a9c15b23c9db \
     --hash=sha256:f617e4e5c619fef5284335b24e3af3a77ce08dc5c389ff4b25033bb2749032b7
     # via ansible-core
-resolvelib==1.0.1 \
-    --hash=sha256:04ce76cbd63fded2078ce224785da6ecd42b9564b1390793f64ddecbe997b309 \
-    --hash=sha256:d2da45d1a8dfee81bdd591647783e340ef3bcb104b54c383f70d422ef5cc7dbf
+resolvelib==1.2.1 \
+    --hash=sha256:7d08a2022f6e16ce405d60b68c390f054efcfd0477d4b9bd019cc941c28fad1c \
+    --hash=sha256:fb06b66c8da04172d9e72a21d7d06186d8919e32ae5ab5cdf5b9d920be805ac2
     # via ansible-core

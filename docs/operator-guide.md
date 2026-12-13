@@ -250,7 +250,7 @@ Every tool binary the runner uses is checked against a SHA-256 value before it r
 | Terragrunt | 0.72.1 |
 | Pulumi | 3.154.0 |
 | Infracost | 0.10.40 |
-| Ansible | 11.2.0 |
+| Ansible | 12.3.0 |
 
 **Per-stack versions.** A stack can set `tool_version` as `MAJOR.MINOR.PATCH` with an optional pre-release suffix (for example `1.8.8` or `1.10.0-rc1`), without a leading `v`. An empty value means the baked version. Only OpenTofu, Terraform and Terragrunt can switch versions per stack. A version equal to the baked one uses the baked binary with no download. External agents always use the versions baked into their image.
 
@@ -765,7 +765,7 @@ pulumi stack ls
 
 ### Rotate MinIO credentials
 
-Up to v0.9.10, Pulumi runs on the built-in worker received the MinIO root credentials (`MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`) in their environment and could reach MinIO over the runner network. If any Pulumi stack ever ran on the built-in worker, treat the MinIO root key as exposed and rotate it. OpenTofu, Terraform and Ansible runs, and external agents, did not receive it by this path. Do the rotation after [moving Pulumi state out of MinIO](#move-pulumi-state-out-of-minio).
+From v0.4.9 to v0.9.10, Pulumi runs on the built-in worker received the MinIO root credentials (`MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`) in their environment and could reach MinIO over the runner network. If any Pulumi stack ever ran on the built-in worker, treat the MinIO root key as exposed and rotate it. OpenTofu, Terraform and Ansible runs, and external agents, did not receive it by this path. Do the rotation after [moving Pulumi state out of MinIO](#move-pulumi-state-out-of-minio).
 
 MinIO reads its root credentials from `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` on every start, so rotating means changing them and restarting MinIO. Existing buckets and objects are kept. In this stack `MINIO_ROOT_PASSWORD` is `MINIO_SECRET_KEY` and `MINIO_ROOT_USER` is `MINIO_ACCESS_KEY`, and the API and worker read the same two values, so all three services must change together:
 

@@ -258,7 +258,7 @@ gcloud compute networks vpc-access connectors create crucible-connector \
 
 ```bash
 gcloud run deploy $INSTANCE_NAME \
-  --image=ghcr.io/ponack/crucible-iap:latest \
+  --image=ghcr.io/forged-in-feathers-technology/crucible-iap-api:latest \
   --region=$REGION \
   --port=8080 \
   --service-account=crucible-api-sa@${PROJECT_ID}.iam.gserviceaccount.com \
@@ -340,7 +340,7 @@ gcloud compute ssh $WORKER_VM --zone=$ZONE -- "
 
 ```bash
 gcloud compute ssh $WORKER_VM --zone=$ZONE -- "
-  sudo docker pull ghcr.io/ponack/crucible-iap:latest
+  sudo docker pull ghcr.io/forged-in-feathers-technology/crucible-iap-api:latest
 "
 ```
 
@@ -392,7 +392,7 @@ ExecStart=/usr/bin/docker run \
   --env-file /etc/crucible-worker.env \
   -v /var/run/docker.sock:/var/run/docker.sock \
   --entrypoint crucible-worker \
-  ghcr.io/ponack/crucible-iap:latest
+  ghcr.io/forged-in-feathers-technology/crucible-iap-api:latest
 ExecStop=/usr/bin/docker stop crucible-worker
 
 [Install]

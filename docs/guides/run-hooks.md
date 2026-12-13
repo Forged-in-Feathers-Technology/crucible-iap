@@ -123,7 +123,7 @@ fi
 To always have linting tools available, build a custom runner image:
 
 ```dockerfile
-FROM ghcr.io/ponack/crucible-runner:latest
+FROM ghcr.io/forged-in-feathers-technology/crucible-iap-runner:latest
 RUN curl -L "https://github.com/terraform-linters/tflint/releases/latest/download/tflint_linux_amd64.zip" \
       -o /tmp/tflint.zip && \
     unzip /tmp/tflint.zip -d /usr/local/bin/ && \

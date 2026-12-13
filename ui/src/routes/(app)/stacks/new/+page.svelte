@@ -167,7 +167,7 @@
 			<div class="space-y-1.5">
 				<label class="field-label" for="runner_image">Runner image <span class="text-zinc-600">(optional)</span></label>
 				<input id="runner_image" class="field-input font-mono text-sm" bind:value={form.runner_image}
-					placeholder="e.g. ghcr.io/ponack/crucible-iap-runner:latest" />
+					placeholder="e.g. ghcr.io/forged-in-feathers-technology/crucible-iap-runner:latest" />
 				<p class="text-xs text-zinc-600">Leave blank to use the server default runner image.</p>
 			</div>
 		</fieldset>

@@ -114,18 +114,18 @@ func (h *Handler) Claim(c echo.Context) error {
 
 	var cr claimRow
 	err := h.pool.QueryRow(ctx, `
-		UPDATE runs SET status = 'preparing',
-		    started_at = CASE WHEN started_at IS NULL THEN now() ELSE started_at END
-		WHERE id = (
-		    SELECT r.id FROM runs r
-		    WHERE r.worker_pool_id = $1
-		      AND r.status IN ('queued', 'confirmed')
-		      AND r.status NOT IN ('canceled', 'failed', 'finished', 'discarded')
-		    ORDER BY r.queued_at ASC
+		WITH next_run AS (
+		    SELECT id, status FROM runs
+		    WHERE worker_pool_id = $1 AND status IN ('queued', 'confirmed')
+		    ORDER BY queued_at ASC
 		    FOR UPDATE SKIP LOCKED
 		    LIMIT 1
 		)
-		RETURNING id, stack_id, type, status, var_overrides
+		UPDATE runs AS r
+		SET status = 'preparing', started_at = COALESCE(r.started_at, now())
+		FROM next_run
+		WHERE r.id = next_run.id
+		RETURNING r.id, r.stack_id, r.type, next_run.status, r.var_overrides
 	`, poolID).Scan(&cr.runID, &cr.stackID, &cr.runType, &cr.status, &cr.varOverrides)
 	if err != nil {
 		return c.NoContent(http.StatusNoContent) // nothing to do
@@ -231,7 +231,7 @@ func (h *Handler) Finish(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 
-	// Load the run — verify it belongs to this pool and is in a claimable state.
+	// Verify the run belongs to this pool and is still executing.
 	var stackID, orgID, runType string
 	var autoApply bool
 	var varOverrides []string
@@ -241,10 +241,10 @@ func (h *Handler) Finish(c echo.Context) error {
 		       s.tool, COALESCE(s.tool_version,''), COALESCE(s.runner_image,''), s.repo_url, s.repo_branch, s.project_root
 		FROM runs r JOIN stacks s ON s.id = r.stack_id
 		WHERE r.id = $1 AND r.worker_pool_id = $2
-		  AND r.status = 'preparing'
+		  AND r.status IN ('preparing', 'planning', 'applying')
 	`, runID, poolID).Scan(&stackID, &orgID, &runType, &autoApply, &varOverrides,
 		&tool, &toolVersion, &runnerImage, &repoURL, &repoBranch, &projectRoot); err != nil {
-		return echo.NewHTTPError(http.StatusNotFound, "run not found or not in preparing state")
+		return echo.NewHTTPError(http.StatusNotFound, "run not found or not executing")
 	}
 
 	// Determine effective run type — if run.status was 'confirmed' before claim, it's apply.

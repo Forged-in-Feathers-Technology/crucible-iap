@@ -46,7 +46,7 @@ services:
     build:
       context: .
       dockerfile: deploy/Dockerfile.api
-    image: ghcr.io/ponack/crucible-iap-api:latest
+    image: ghcr.io/forged-in-feathers-technology/crucible-iap-api:latest
     restart: unless-stopped
     environment:
       CRUCIBLE_ENV: production
@@ -102,7 +102,7 @@ services:
     build:
       context: .
       dockerfile: deploy/Dockerfile.api
-    image: ghcr.io/ponack/crucible-iap-api:latest
+    image: ghcr.io/forged-in-feathers-technology/crucible-iap-api:latest
     command: ["worker"]
     restart: unless-stopped
     environment:
@@ -144,11 +144,14 @@ services:
   # ── External worker agent (optional) ─────────────────────────────────────────
   # Activate with: docker compose --profile worker-agent up -d
   # Create a worker pool in the UI first (Worker Pools → New pool) and paste
-  # the one-time token into CRUCIBLE_AGENT_POOL_TOKEN in .env.
+  # the one-time token into CRUCIBLE_POOL_TOKEN in .env.agent.
   crucible-agent:
-    image: ghcr.io/ponack/crucible-agent:latest
+    image: ghcr.io/forged-in-feathers-technology/crucible-agent:latest
     restart: unless-stopped
     profiles: ["worker-agent"]
+    # The distroless agent runs as nonroot: set DOCKER_GID in .env to the group that owns /var/run/docker.sock.
+    group_add:
+      - "${DOCKER_GID:-999}"
     env_file:
       - path: .env.agent
         required: false  # skip validation when not using the worker-agent profile
@@ -173,7 +176,7 @@ services:
     build:
       context: .
       dockerfile: deploy/Dockerfile.ui
-    image: ghcr.io/ponack/crucible-iap-ui:latest
+    image: ghcr.io/forged-in-feathers-technology/crucible-iap-ui:latest
     restart: unless-stopped
     environment:
       PORT: "3000"

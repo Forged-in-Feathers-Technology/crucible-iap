@@ -690,6 +690,14 @@ Pull the new image first — the migration files are embedded in the binary, so 
 
 A blank `CADDY_ACME_EMAIL` used to stop the bundled Caddy from starting. From v0.9.11 it starts with self-signed certificates from Caddy's local CA, and a set email works as before. There is nothing new to set: `docker-compose.yml` derives `CRUCIBLE_CADDY_TLS` from `CADDY_ACME_EMAIL`, so do not set `CRUCIBLE_CADDY_TLS` in `.env`.
 
+### Image path moved to the organisation
+
+From v0.10.0, the Compose files and default image settings use `ghcr.io/forged-in-feathers-technology`. Installs using the legacy `ghcr.io/ponack` path continue to receive every release with the same image digests.
+
+To move an existing install, update the checkout to pick up the Compose files. Update any `RUNNER_DEFAULT_IMAGE` in your `.env` and any per-stack runner image overrides that reference the legacy path. Migration 085 updates the runner image stored in Settings only when it exactly matches the old default.
+
+Use the organisation path to check image signatures and SBOM attestations, including when you pulled an image from the legacy path. See [Verifying images](security.md#verifying-images).
+
 ### Runner image refresh
 
 Runs execute in the runner image, so an upgrade only takes effect once the new runner image is on the Docker host. The worker and every agent handle this for you:
@@ -1043,11 +1051,25 @@ To rotate a compromised token: click **Rotate token** on the pool row. The old t
 
 ### Running the agent
 
-The agent is a standalone binary published as a Docker image. It requires Docker socket access on the host.
+The agent is published as the image `ghcr.io/forged-in-feathers-technology/crucible-agent`. It is **amd64 only**. It is a distroless image that runs as a non-root user, and it needs access to the Docker socket on its host. The compose files grant that access by adding the group that owns the socket (`group_add`), which you set as `DOCKER_GID`:
 
-The agent ships as a Docker image and has its own config file (`.env.agent`) that is entirely separate from the main Crucible stack's `.env`. Copy `.env.agent.example` to `.env.agent` on the target host and fill in the three required values.
+```bash
+stat -c '%g' /var/run/docker.sock
+```
+
+Without `DOCKER_GID` the compose files use `999`. Hosts differ, so always set it.
+
+The agent has its own config file (`.env.agent`) that is entirely separate from the main Crucible stack's `.env`. Copy `.env.agent.example` to `.env.agent` on the target host and fill in the three required values.
 
 Find your org ID in **Settings → General** or from the URL of any stack page.
+
+Check the published agent version with:
+
+```bash
+docker run --rm ghcr.io/forged-in-feathers-technology/crucible-agent:latest --version
+```
+
+See [Verifying images](security.md#verifying-images) for signature verification.
 
 #### Option A — Separate host (recommended for isolation)
 
@@ -1055,23 +1077,43 @@ Copy `docker-compose.agent.yml` and `.env.agent.example` from the Crucible repo 
 
 ```bash
 cp .env.agent.example .env.agent
-# Set CRUCIBLE_API_URL, CRUCIBLE_ORG_ID, CRUCIBLE_POOL_TOKEN
+# Set CRUCIBLE_API_URL, CRUCIBLE_ORG_ID, CRUCIBLE_POOL_TOKEN in .env.agent.
+# Set DOCKER_GID in .env.agent to the group printed by this command.
+stat -c '%g' /var/run/docker.sock
 
-docker compose -f docker-compose.agent.yml up -d
+docker compose --env-file .env.agent -f docker-compose.agent.yml up -d
 ```
 
-Runner containers spawned by the agent reach the Crucible API via `CRUCIBLE_API_URL` over the network — no special Docker network setup is required.
+`--env-file` supplies `DOCKER_GID` when Compose evaluates `group_add`. Both the agent and its runner containers must be able to reach `CRUCIBLE_API_URL`. Use an HTTPS URL in production. Set `RUNNER_API_URL` if runner containers need a different callback URL.
 
 #### Option B — Same host as Crucible
 
 The main `docker-compose.yml` includes a `worker-agent` profile that adds the agent as a service on the existing `backend` and `runner` networks. `CRUCIBLE_API_URL` is overridden automatically to the internal `http://crucible-api:8080` service name.
 
-```bash
-cp .env.agent.example .env.agent
-# Set CRUCIBLE_ORG_ID and CRUCIBLE_POOL_TOKEN (CRUCIBLE_API_URL is set automatically)
+1. Copy the agent config and set `CRUCIBLE_ORG_ID` and `CRUCIBLE_POOL_TOKEN` in it (`CRUCIBLE_API_URL` is set automatically):
 
-docker compose --profile worker-agent up -d crucible-agent
-```
+   ```bash
+   cp .env.agent.example .env.agent
+   ```
+
+2. In the main stack's `.env`, set `DOCKER_GID` to the number this prints:
+
+   ```bash
+   stat -c '%g' /var/run/docker.sock
+   ```
+
+3. Create the runner network if you have not already (the main install creates it too):
+
+   ```bash
+   docker network create crucible-runner
+   ```
+
+4. Start the agent and check its log. It shows `crucible-agent starting` with its version:
+
+   ```bash
+   docker compose --profile worker-agent up -d crucible-agent
+   docker compose logs crucible-agent
+   ```
 
 #### Agent environment variables
 
@@ -1083,7 +1125,9 @@ docker compose --profile worker-agent up -d crucible-agent
 | `CRUCIBLE_CAPACITY` | `3` | Maximum number of runs this agent process executes concurrently |
 | `CRUCIBLE_POLL_INTERVAL` | `5s` | How often to poll for new work (Go duration string, e.g. `10s`) |
 | `RUNNER_JOB_TIMEOUT_MINUTES` | `60` | Hard timeout per run |
-| `RUNNER_DEFAULT_IMAGE` | *(server default)* | Override the default runner image for all runs on this agent |
+| `DOCKER_GID` | `999` | Docker socket group ID, used by Compose to grant the agent access |
+| `RUNNER_DEFAULT_IMAGE` | `ghcr.io/forged-in-feathers-technology/crucible-iap-runner:latest` | Image used when the stack has no runner image override |
+| `RUNNER_API_URL` | `CRUCIBLE_API_URL` | Callback URL used by runner containers |
 | `RUNNER_NETWORK` | *(Docker default)* | Docker network name to attach runner containers to |
 | `RUNNER_MEMORY_LIMIT` | *(unlimited)* | Docker memory limit for runner containers (e.g. `2g`) |
 | `RUNNER_CPU_LIMIT` | *(unlimited)* | Docker CPU quota for runner containers (e.g. `1.5`) |
@@ -1173,6 +1217,11 @@ Crucible publishes signals; the operator chooses policy. A reasonable starting p
 ---
 
 ## Troubleshooting
+
+| Worker agent symptom | What to check |
+| --- | --- |
+| Agent exits at startup because it cannot reach the Docker socket | Set `DOCKER_GID` to the socket's numeric group. For a standalone agent, start Compose with `--env-file .env.agent`. |
+| A run fails when reading or writing state | Check that runner containers can reach `CRUCIBLE_API_URL`, or `RUNNER_API_URL` if you set it. |
 
 ### API keeps restarting
 

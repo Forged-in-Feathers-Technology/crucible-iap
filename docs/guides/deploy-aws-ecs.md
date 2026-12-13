@@ -341,7 +341,7 @@ Save the following as `crucible-api-task.json`. The `secrets` block pulls values
   "containerDefinitions": [
     {
       "name": "crucible-api",
-      "image": "ghcr.io/ponack/crucible-iap:latest",
+      "image": "ghcr.io/forged-in-feathers-technology/crucible-iap-api:latest",
       "portMappings": [
         {
           "containerPort": 8080,
@@ -474,7 +474,7 @@ dnf install -y docker
 systemctl enable --now docker
 
 # Pull the Crucible image
-docker pull ghcr.io/ponack/crucible-iap:latest
+docker pull ghcr.io/forged-in-feathers-technology/crucible-iap-api:latest
 
 # Write the systemd unit
 cat > /etc/systemd/system/crucible-worker.service <<'EOF'
@@ -504,7 +504,7 @@ ExecStart=/usr/bin/docker run --rm \
   -e SECRET_KEY=__fetched_below__ \
   -e MINIO_ACCESS_KEY=__fetched_below__ \
   -e MINIO_SECRET_KEY=__fetched_below__ \
-  ghcr.io/ponack/crucible-iap:latest
+  ghcr.io/forged-in-feathers-technology/crucible-iap-api:latest
 ExecStop=/usr/bin/docker stop crucible-worker
 
 [Install]

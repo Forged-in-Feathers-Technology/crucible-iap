@@ -451,7 +451,7 @@ Stack `homelab-ansible-prod` → `CRUCIBLE_ANSIBLE_INVENTORY=inventory/productio
 The default runner image ships with `ansible-core` + the `ansible` community package (which bundles most common collections). If you need additional collections, build a custom image:
 
 ```dockerfile
-FROM ghcr.io/ponack/crucible-runner:latest
+FROM ghcr.io/forged-in-feathers-technology/crucible-iap-runner:latest
 RUN ansible-galaxy collection install \
     community.postgresql \
     community.docker \

@@ -36,7 +36,7 @@ Crucible runs infrastructure automation jobs on your behalf. The principal threa
 
 - TLS enforced by Caddy for all external traffic (Let's Encrypt or self-signed)
 - `Strict-Transport-Security: max-age=31536000; includeSubDomains; preload`
-- `Content-Security-Policy` blocks inline script injection, clickjacking via `frame-ancestors 'none'`
+- SvelteKit sets the UI's `Content-Security-Policy`. Inline scripts require a per-request nonce, `frame-ancestors 'none'` prevents framing the UI, and `img-src 'self' data:` blocks remote README images.
 - `X-Content-Type-Options: nosniff` prevents MIME sniffing
 - `Referrer-Policy: strict-origin-when-cross-origin`
 

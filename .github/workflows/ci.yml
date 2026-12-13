@@ -123,6 +123,10 @@ jobs:
         working-directory: ui
         run: pnpm build
 
+      - name: Content security policy check
+        working-directory: ui
+        run: node scripts/check-csp.mjs
+
       - name: Dependency CVE scan (cve-lite-cli)
         working-directory: ui
         # Fails the build only on critical findings — lower severities

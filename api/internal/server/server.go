@@ -237,6 +237,9 @@ func (s *Server) registerPublicRoutes(
 	e.POST("/auth/local", authHandler.LocalLogin, localAuthRL)
 	e.POST("/auth/refresh", authHandler.Refresh, authTokenRL)
 	e.POST("/auth/logout", authHandler.Logout)
+	// Reverse-proxy forward-auth target for /grafana/*; any method, because nginx
+	// auth_request may copy the original one (Grafana panels POST to /api/ds/query).
+	e.Any("/auth/grafana-check", authHandler.GrafanaCheck)
 	e.GET("/api/v1/invites/:token", orgHandler.GetInvite)
 
 	// Webhook ingestion — authenticated internally via HMAC/token

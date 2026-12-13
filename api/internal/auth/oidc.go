@@ -44,6 +44,7 @@ type Handler struct {
 	oauth2             *oauth2.Config
 	instanceAdminEmail string
 	disablePersonalOrgs bool
+	grafanaKey          []byte
 }
 
 func NewHandler(cfg *config.Config, pool *pgxpool.Pool) *Handler {
@@ -52,6 +53,7 @@ func NewHandler(cfg *config.Config, pool *pgxpool.Pool) *Handler {
 		pool:                pool,
 		instanceAdminEmail:  cfg.InstanceAdminEmail,
 		disablePersonalOrgs: cfg.DisablePersonalOrgs,
+		grafanaKey:          deriveGrafanaKey(cfg.SecretKey),
 	}
 
 	if cfg.OIDCIssuerURL != "" {
@@ -544,6 +546,7 @@ func (h *Handler) respondWithTokens(c echo.Context, userID, orgID, email, name s
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to issue refresh token")
 	}
 	h.setRefreshCookie(c, refreshToken)
+	h.setGrafanaCookie(c, userID)
 	return c.JSON(http.StatusOK, map[string]string{
 		"access_token": accessToken,
 		"token_type":   "Bearer",

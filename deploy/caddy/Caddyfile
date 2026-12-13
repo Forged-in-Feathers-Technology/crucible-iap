@@ -24,9 +24,16 @@
 		reverse_proxy crucible-api:8080
 	}
 
-	# Grafana — proxied internally; /metrics is NOT proxied (scrape-only)
+	# Grafana — proxied internally; /metrics is NOT proxied (scrape-only).
+	# Every request needs a signed-in Crucible session: Caddy asks the API first,
+	# and the gate cookie is stripped so Grafana never sees it.
 	handle /grafana/* {
-		reverse_proxy grafana:3000
+		forward_auth crucible-api:8080 {
+			uri /auth/grafana-check
+		}
+		reverse_proxy grafana:3000 {
+			header_up -Cookie
+		}
 	}
 
 	# Everything else → SvelteKit UI

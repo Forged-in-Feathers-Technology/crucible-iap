@@ -39,6 +39,19 @@ func (f *Finalizer) Complete(ctx context.Context, log *slog.Logger, orgID string
 		return f.completePlanPhase(ctx, log, orgID, args)
 	}
 
+	if args.Tool == "pulumi" && args.RunType == "apply" {
+		// Older runner images treat the new execution phase as a preview.
+		// Only a runner that reached the mutation phase can finish a destroy.
+		var destroyWithoutApply bool
+		if err := f.pool.QueryRow(ctx, "SELECT type = 'destroy' AND status <> 'applying' FROM runs WHERE id = $1",
+			args.RunID).Scan(&destroyWithoutApply); err != nil {
+			return f.Fail(ctx, orgID, args.RunID, fmt.Errorf("verify Pulumi destroy execution: %w", err))
+		}
+		if destroyWithoutApply {
+			return f.Fail(ctx, orgID, args.RunID, fmt.Errorf("destroy never entered the applying phase for Pulumi; check the runner image"))
+		}
+	}
+
 	finalStatus := "finished"
 	now := time.Now()
 	if err := f.SetStatus(ctx, orgID, args.RunID, finalStatus, &now); err != nil {

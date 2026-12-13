@@ -71,13 +71,14 @@ RUN pip3 install --no-cache-dir --break-system-packages --require-hashes --only-
         -r /tmp/requirements-ansible.txt \
     && rm /tmp/requirements-ansible.txt
 
-# Install Pulumi CLI
+# Install Pulumi CLI and the language hosts for supported runtimes
 RUN curl -fsSL "https://github.com/pulumi/pulumi/releases/download/v${PULUMI_VERSION}/pulumi-v${PULUMI_VERSION}-linux-x64.tar.gz" \
     -o /tmp/pulumi.tar.gz \
     && echo "${PULUMI_SHA256_AMD64}  /tmp/pulumi.tar.gz" | sha256sum -c - \
-    && tar -xzf /tmp/pulumi.tar.gz --strip-components=1 -C /usr/local/bin/ pulumi/pulumi \
-    && rm /tmp/pulumi.tar.gz \
-    && chmod +x /usr/local/bin/pulumi
+    && tar -xzf /tmp/pulumi.tar.gz --strip-components=1 -C /usr/local/bin/ \
+        pulumi/pulumi pulumi/pulumi-language-yaml pulumi/pulumi-language-nodejs \
+        pulumi/pulumi-language-python pulumi/pulumi-language-python-exec \
+    && rm /tmp/pulumi.tar.gz
 
 # Install Infracost
 RUN curl -fsSL "https://github.com/infracost/infracost/releases/download/v${INFRACOST_VERSION}/infracost-linux-amd64.tar.gz" \

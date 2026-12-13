@@ -12,7 +12,7 @@ The example provisions a random name and port (no cloud credentials required) so
 | --- | --- | --- |
 | Plan phase | `tofu plan` | `pulumi preview --diff` |
 | Apply phase | `tofu apply` | `pulumi up --yes` |
-| Destroy | `tofu plan -destroy` → `tofu apply` | `pulumi preview --destroy` → `pulumi up --yes --destroy` (actually `pulumi destroy --yes`) |
+| Destroy | `tofu plan -destroy` → `tofu apply` | `pulumi destroy --preview-only` → `pulumi destroy --yes` |
 | State | Crucible HTTP backend | Your own backend, set with `PULUMI_BACKEND_URL` (required) |
 | Change summary | structured JSON plan | parsed from `pulumi preview --json` |
 

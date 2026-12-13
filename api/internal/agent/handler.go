@@ -21,6 +21,7 @@ import (
 	"github.com/ponack/crucible-iap/internal/notify"
 	"github.com/ponack/crucible-iap/internal/policy"
 	"github.com/ponack/crucible-iap/internal/queue"
+	"github.com/ponack/crucible-iap/internal/runner"
 	"github.com/ponack/crucible-iap/internal/runs"
 	"github.com/ponack/crucible-iap/internal/secretstore"
 	"github.com/ponack/crucible-iap/internal/storage"
@@ -163,7 +164,7 @@ func (h *Handler) Claim(c echo.Context) error {
 		RepoURL:      cr.repoURL,
 		RepoBranch:   cr.repoBranch,
 		ProjectRoot:  cr.projectRoot,
-		RunType:      runType,
+		RunType:      runner.ExecutionRunType(cr.tool, runType, cr.runType),
 		AutoApply:    cr.autoApply,
 		VarOverrides: cr.varOverrides,
 		Env:          env,

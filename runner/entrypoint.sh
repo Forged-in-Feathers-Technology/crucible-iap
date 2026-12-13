@@ -60,12 +60,15 @@ API_HEADERS=(
 
 # ── Helper: report intermediate status ───────────────────────────────────────
 report_status() {
-    local status="$1"
+    local status="$1" required="${2:-false}"
     log "reporting status: ${status}"
     curl -sf -X POST "${CRUCIBLE_API_URL}/api/v1/internal/runs/${CRUCIBLE_RUN_ID}/status" \
         "${API_HEADERS[@]}" \
         -d "{\"status\":\"${status}\"}" \
-        || log "warn: failed to report status ${status}"
+        || {
+            log "warn: failed to report status ${status}"
+            [[ "${required}" != true ]]
+        }
 }
 
 # ── Helper: upload plan artifact ─────────────────────────────────────────────
@@ -771,40 +774,54 @@ run_pulumi() {
     pulumi install --non-interactive 2>&1 \
         || log "warn: pulumi install had warnings — continuing"
 
-    # Select the stack; create it on first run.
-    pulumi stack select "${stack}" --non-interactive 2>/dev/null \
-        || pulumi stack init "${stack}" --non-interactive
+    case "${CRUCIBLE_RUN_TYPE}" in
+        destroy|apply-destroy)
+            # A destroy must use an existing stack.
+            pulumi stack select "${stack}" --non-interactive || fail "cannot load Pulumi stack for destroy"
+            ;;
+        apply|proposed|tracked)
+            pulumi stack select "${stack}" --non-interactive 2>/dev/null \
+                || pulumi stack init "${stack}" --non-interactive
+            ;;
+        *)
+            fail "unsupported Pulumi run type: ${CRUCIBLE_RUN_TYPE}"
+            ;;
+    esac
     log "stack: ${stack}"
 
     case "${CRUCIBLE_RUN_TYPE}" in
-        apply)
-            # Second phase: confirmed run re-enqueues with run_type=apply.
-            log "applying: ${stack}"
-            report_status "applying"
+        apply|apply-destroy)
+            local action="up" require_status=false
+            if [[ "${CRUCIBLE_RUN_TYPE}" == "apply-destroy" ]]; then
+                action="destroy"
+                require_status=true
+            fi
+            log "applying Pulumi ${action}: ${stack}"
+            report_status "applying" "${require_status}" || fail "cannot confirm Pulumi destroy is active"
             # Download the saved preview text for audit (best-effort).
             curl -sf "${CRUCIBLE_API_URL}/api/v1/internal/runs/${CRUCIBLE_RUN_ID}/plan" \
                 -H "Authorization: Bearer ${CRUCIBLE_JOB_TOKEN}" \
                 -o /workspace/pulumi_preview.txt \
                 || log "warn: could not retrieve preview artifact (non-fatal)"
-            pulumi up --yes --non-interactive --stack "${stack}" 2>&1
+            pulumi "${action}" --yes --non-interactive --stack "${stack}" 2>&1
             ;;
 
         destroy)
             log "running destroy preview: ${stack}"
             report_status "planning"
-            pulumi preview --destroy --diff --non-interactive --stack "${stack}" \
+            pulumi destroy --preview-only --diff --non-interactive --stack "${stack}" \
                 2>&1 | tee /workspace/pulumi_preview.txt || {
                 upload_plan /workspace/pulumi_preview.txt
                 fail "pulumi destroy preview failed"
             }
             upload_plan /workspace/pulumi_preview.txt
-            pulumi preview --destroy --json --non-interactive --stack "${stack}" \
+            pulumi destroy --preview-only --json --non-interactive --stack "${stack}" \
                 > /workspace/pulumi_preview.json 2>/dev/null || true
             report_pulumi_summary /workspace/pulumi_preview.json
             log "destroy preview complete — awaiting confirmation"
             ;;
 
-        proposed|tracked|*)
+        proposed|tracked)
             # Plan phase: run preview, capture text diff + JSON summary.
             log "running preview: ${stack}"
             report_status "planning"

@@ -36,7 +36,7 @@ type JobSpec struct {
 	RepoURL        string
 	RepoBranch     string
 	ProjectRoot    string
-	RunType        string   // tracked | proposed | destroy
+	RunType        string   // tracked | proposed | destroy | apply | apply-destroy
 	VCSToken       string   // plaintext token for authenticated git clone; empty = public repo
 	ExtraEnv       []string // decrypted stack env vars as KEY=VALUE strings
 	MemoryLimit    string   // Docker memory limit, e.g. "2g" — overrides config default if non-empty
@@ -193,6 +193,14 @@ func logline(w io.Writer, format string, args ...any) {
 	fmt.Fprintf(w, "[crucible] "+format+"\n", args...)
 }
 
+// ExecutionRunType distinguishes confirmed Pulumi destroys from updates.
+func ExecutionRunType(tool, phase, originalType string) string {
+	if tool == "pulumi" && phase == "apply" && originalType == "destroy" {
+		return "apply-destroy"
+	}
+	return phase
+}
+
 // runEnv builds the container environment for one run. ExtraEnv (decrypted
 // stack env vars) comes after Crucible's own CRUCIBLE_* entries so operators can
 // override tool behaviour without touching the image; OIDC entries come last.
@@ -213,7 +221,12 @@ func runEnv(spec JobSpec) []string {
 	if spec.ToolVersion != "" {
 		env = append(env, "CRUCIBLE_TOOL_VERSION="+spec.ToolVersion)
 	}
-	env = append(env, spec.ExtraEnv...)
+	for _, entry := range spec.ExtraEnv {
+		if spec.RunType == "apply-destroy" && strings.HasPrefix(entry, "CRUCIBLE_RUN_TYPE=") {
+			continue
+		}
+		env = append(env, entry)
+	}
 	env = append(env, oidcEnv(spec)...)
 	return env
 }

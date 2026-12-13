@@ -173,7 +173,8 @@ func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) 
 		return w.failRun(ctx, orgID, args.RunID, fmt.Errorf("stack concurrency cap (%d) reached", *maxConcurrent))
 	}
 
-	if err := w.setStatus(ctx, orgID, args.RunID, "preparing", nil); err != nil {
+	runType, err := w.prepareExecution(ctx, orgID, args)
+	if err != nil || runType == "" {
 		return err
 	}
 
@@ -181,10 +182,6 @@ func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) 
 	jobToken, err := w.issueJobToken(args.RunID, args.StackID)
 	if err != nil {
 		return w.failRun(ctx, orgID, args.RunID, fmt.Errorf("issue job token: %w", err))
-	}
-
-	if err := w.setStatus(ctx, orgID, args.RunID, "planning", nil); err != nil {
-		return err
 	}
 
 	// Collect all log output in memory while also broadcasting live via PG NOTIFY.
@@ -207,7 +204,7 @@ func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) 
 		RepoURL:        args.RepoURL,
 		RepoBranch:     args.RepoBranch,
 		ProjectRoot:    args.ProjectRoot,
-		RunType:        args.RunType,
+		RunType:        runType,
 		VCSToken:       vcsToken,
 		ExtraEnv:       extraEnv,
 		MemoryLimit:    memLimit,
@@ -243,6 +240,38 @@ func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) 
 	}
 
 	return w.completeRun(bg, log, orgID, args)
+}
+
+// prepareExecution returns the runner phase, or an empty phase for a stale job.
+func (w *RunWorker) prepareExecution(ctx context.Context, orgID string, args queue.RunJobArgs) (string, error) {
+	runType := args.RunType
+	if args.Tool == "pulumi" && runType == "apply" {
+		// Queue entries carry the phase rather than the original intent.
+		var originalType string
+		if err := w.pool.QueryRow(ctx, "SELECT type FROM runs WHERE id = $1 AND stack_id = $2",
+			args.RunID, args.StackID).Scan(&originalType); err != nil {
+			return "", w.failRun(ctx, orgID, args.RunID, fmt.Errorf("load Pulumi run intent: %w", err))
+		}
+		runType = runner.ExecutionRunType(args.Tool, runType, originalType)
+	}
+	if runType == "apply-destroy" {
+		// A canceled or already claimed job must not reopen on retry.
+		tag, err := w.pool.Exec(ctx, `
+			UPDATE runs SET status = 'preparing', started_at = COALESCE(started_at, now())
+			WHERE id = $1 AND status = 'confirmed' AND approved_at IS NOT NULL
+		`, args.RunID)
+		if err != nil {
+			return "", fmt.Errorf("claim confirmed Pulumi destroy: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return "", nil
+		}
+		return runType, nil
+	}
+	if err := w.setStatus(ctx, orgID, args.RunID, "preparing", nil); err != nil {
+		return "", err
+	}
+	return runType, w.setStatus(ctx, orgID, args.RunID, "planning", nil)
 }
 
 // loadRunEnv gathers all env vars for a run job, logging warnings for non-fatal

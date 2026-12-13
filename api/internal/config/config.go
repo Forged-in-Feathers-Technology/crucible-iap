@@ -80,8 +80,8 @@ type Config struct {
 	// Multi-org
 	// CRUCIBLE_INSTANCE_ADMIN_EMAIL: on first login the matching user gets is_instance_admin=true.
 	// CRUCIBLE_DISABLE_PERSONAL_ORGS: skip auto-creating a personal workspace on login (MSP mode).
-	InstanceAdminEmail   string `mapstructure:"CRUCIBLE_INSTANCE_ADMIN_EMAIL"`
-	DisablePersonalOrgs  bool   `mapstructure:"CRUCIBLE_DISABLE_PERSONAL_ORGS"`
+	InstanceAdminEmail  string `mapstructure:"CRUCIBLE_INSTANCE_ADMIN_EMAIL"`
+	DisablePersonalOrgs bool   `mapstructure:"CRUCIBLE_DISABLE_PERSONAL_ORGS"`
 }
 
 func Load() (*Config, error) {
@@ -116,7 +116,7 @@ func Load() (*Config, error) {
 	v.SetDefault("MINIO_BUCKET_STATE", "crucible-state")
 	v.SetDefault("MINIO_BUCKET_ARTIFACTS", "crucible-artifacts")
 	v.SetDefault("MINIO_USE_SSL", false)
-	v.SetDefault("RUNNER_DEFAULT_IMAGE", "ghcr.io/ponack/crucible-iap-runner:latest")
+	v.SetDefault("RUNNER_DEFAULT_IMAGE", "ghcr.io/forged-in-feathers-technology/crucible-iap-runner:latest")
 	v.SetDefault("RUNNER_MAX_CONCURRENT", 5)
 	v.SetDefault("RUNNER_JOB_TIMEOUT_MINUTES", 60)
 	v.SetDefault("RUNNER_MEMORY_LIMIT", "2g")

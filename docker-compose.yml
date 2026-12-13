@@ -46,7 +46,7 @@ services:
     build:
       context: .
       dockerfile: deploy/Dockerfile.api
-    image: ghcr.io/ponack/crucible-iap-api:latest
+    image: ghcr.io/forged-in-feathers-technology/crucible-iap-api:latest
     restart: unless-stopped
     environment:
       CRUCIBLE_ENV: production
@@ -102,7 +102,7 @@ services:
     build:
       context: .
       dockerfile: deploy/Dockerfile.api
-    image: ghcr.io/ponack/crucible-iap-api:latest
+    image: ghcr.io/forged-in-feathers-technology/crucible-iap-api:latest
     command: ["worker"]
     restart: unless-stopped
     environment:
@@ -146,7 +146,7 @@ services:
   # Create a worker pool in the UI first (Worker Pools → New pool) and paste
   # the one-time token into CRUCIBLE_AGENT_POOL_TOKEN in .env.
   crucible-agent:
-    image: ghcr.io/ponack/crucible-agent:latest
+    image: ghcr.io/forged-in-feathers-technology/crucible-agent:latest
     restart: unless-stopped
     profiles: ["worker-agent"]
     env_file:
@@ -173,7 +173,7 @@ services:
     build:
       context: .
       dockerfile: deploy/Dockerfile.ui
-    image: ghcr.io/ponack/crucible-iap-ui:latest
+    image: ghcr.io/forged-in-feathers-technology/crucible-iap-ui:latest
     restart: unless-stopped
     environment:
       PORT: "3000"

@@ -14,7 +14,7 @@ name: crucible-agent
 
 services:
   crucible-agent:
-    image: ghcr.io/ponack/crucible-agent:latest
+    image: ghcr.io/forged-in-feathers-technology/crucible-agent:latest
     restart: unless-stopped
     env_file:
       - .env.agent

@@ -92,6 +92,7 @@ func (f fixture) do(t *testing.T, method, path, body string) *httptest.ResponseR
 
 func (f fixture) lease(t *testing.T) (string, string) {
 	t.Helper()
+	f.preview(t)
 	path := f.createUpdate(t)
 	return path, "update-token " + jsonField(t, f.do(t, http.MethodPost, path, ""), "token")
 }
@@ -257,7 +258,7 @@ func TestInvalidCheckpointKeepsLastUsableState(t *testing.T) {
 		t.Fatalf("write status %d: %s", res.Code, res.Body)
 	}
 	assertPulumiError(t, write(`{"version":3,"isInvalid":true,"deployment":{}}`), http.StatusConflict)
-	assertPulumiError(t, f.do(t, http.MethodPost, f.createUpdate(t), ""), http.StatusConflict)
+	assertPulumiError(t, f.do(t, http.MethodPost, testPath+"/update", realUpdate), http.StatusConflict)
 	got := f.do(t, http.MethodGet, testPath+"/export", "")
 	if got.Code != http.StatusOK || got.Body.String() != `{"version":3,"deployment":`+valid+`}` {
 		t.Fatalf("checkpoint was lost: %d %s", got.Code, got.Body)

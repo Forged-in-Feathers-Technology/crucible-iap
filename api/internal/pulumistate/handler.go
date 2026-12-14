@@ -163,7 +163,7 @@ func (h *Handler) authorizeLease(next echo.HandlerFunc) echo.HandlerFunc {
 			return pulumiError(c, http.StatusUnauthorized, "invalid update token")
 		}
 		if err != nil {
-			return internal(c, "authorize update")
+			return stateError(c, err)
 		}
 		if u.ID != c.Param("updateID") || !matchesUpdatePath(u, c.Param("kind")) {
 			return refused(c)
@@ -191,7 +191,10 @@ func (h *Handler) namedState(c echo.Context, stackID string) (State, error) {
 }
 
 func stateError(c echo.Context, err error) error {
+	var gate *gateError
 	switch {
+	case errors.As(err, &gate):
+		return pulumiError(c, gate.code, gate.msg)
 	case errors.Is(err, ErrNotFound):
 		return pulumiError(c, http.StatusNotFound, "stack not found")
 	case errors.Is(err, ErrInvalidDeployment):
@@ -354,11 +357,15 @@ func (h *Handler) getStack(c echo.Context) error {
 }
 
 func (h *Handler) export(c echo.Context) error {
-	id := jobClaims(c).StackID
-	if _, err := h.namedState(c, id); err != nil {
-		return stateError(c, err)
+	job := jobClaims(c)
+	ctx := c.Request().Context()
+	var raw json.RawMessage
+	var err error
+	if job.Phase != "apply" {
+		raw, err = h.store.readPreview(ctx, job, c.Param("project"), c.Param("stack"))
+	} else if _, err = h.namedState(c, job.StackID); err == nil {
+		raw, err = h.store.Export(ctx, job.StackID)
 	}
-	raw, err := h.store.Export(c.Request().Context(), id)
 	if err != nil {
 		return stateError(c, err)
 	}
@@ -370,9 +377,6 @@ func (h *Handler) export(c echo.Context) error {
 
 func (h *Handler) createUpdate(c echo.Context) error {
 	job := jobClaims(c)
-	if _, err := h.namedState(c, job.StackID); err != nil {
-		return stateError(c, err)
-	}
 	var body struct {
 		Options struct {
 			DryRun bool `json:"dryRun"`
@@ -384,9 +388,9 @@ func (h *Handler) createUpdate(c echo.Context) error {
 	kind := c.Param("kind")
 	dry := kind == "preview" || body.Options.DryRun
 	if !dry && job.Phase != "apply" {
-		return pulumiError(c, http.StatusForbidden, "preview runs cannot change state")
+		return stateError(c, errPreviewMutation)
 	}
-	id, err := h.store.CreateUpdate(c.Request().Context(), job.StackID, job.RunID, kind, dry, job.ExpiresAt.Time)
+	id, err := h.store.CreateUpdate(c.Request().Context(), job, c.Param("project"), c.Param("stack"), kind, dry)
 	if err != nil {
 		return stateError(c, err)
 	}
@@ -407,9 +411,9 @@ func (h *Handler) startUpdate(c echo.Context) error {
 		return refused(c)
 	}
 	if !u.DryRun && job.Phase != "apply" {
-		return pulumiError(c, http.StatusForbidden, "preview runs cannot change state")
+		return stateError(c, errPreviewMutation)
 	}
-	version, token, _, err := h.store.StartUpdate(ctx, job.StackID, u.ID)
+	version, token, err := h.store.StartUpdate(ctx, job, c.Param("project"), c.Param("stack"), u)
 	if err != nil {
 		return stateError(c, err)
 	}

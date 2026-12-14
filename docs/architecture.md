@@ -4,6 +4,21 @@
 
 Crucible IAP is a self-hosted infrastructure automation platform. It orchestrates OpenTofu, Terraform, Ansible, and Pulumi runs with policy enforcement, built-in state storage, drift detection, and a full audit trail — all in a single Docker Compose stack.
 
+To build from source, see the [build specification](building.md).
+
+## Processes
+
+| Process | Binary | Role |
+| --- | --- | --- |
+| API | `crucible-iap serve` | HTTP API, auth, state backend. Applies migrations. Queues jobs but never runs infrastructure |
+| Worker | `crucible-iap worker` | Takes queued jobs, starts runner containers, runs the schedulers |
+| UI | SvelteKit Node server | Web interface, calls the API |
+| Agent (optional) | `crucible-agent` | Runs jobs for a worker pool on a separate Docker host |
+| CLI (optional) | `crucible` | Command-line client for the API |
+
+The API and worker share the database, object storage and
+`CRUCIBLE_SECRET_KEY`.
+
 ## Component diagram
 
 ```text
@@ -202,47 +217,34 @@ A background goroutine (`worker.StartRetentionScheduler`) runs 5 minutes after s
 
 ```text
 crucible-iap/
-├── api/                    # Go backend
-│   ├── cmd/crucible-iap/   # Main entrypoint (serve + migrate subcommands)
-│   ├── internal/
-│   │   ├── auth/           # OIDC PKCE, JWT middleware, Basic auth
-│   │   ├── audit/          # Append-only audit log
-│   │   ├── config/         # Configuration + startup validation
-│   │   ├── db/             # PostgreSQL pool + auto-migrations
-│   │   ├── metrics/        # Prometheus instrumentation + middleware
-│   │   ├── policy/         # OPA/Rego evaluation engine
-│   │   ├── policies/       # Policy CRUD handlers + stack assignment
-│   │   ├── queue/          # River job queue client
-│   │   ├── runner/         # Docker ephemeral container spawner
-│   │   ├── runs/           # Run lifecycle handlers + SSE logs
-│   │   ├── server/         # Echo HTTP server + route registration
-│   │   ├── stacks/         # Stack CRUD handlers
-│   │   ├── state/          # Terraform HTTP backend
-│   │   ├── storage/        # MinIO client (state, plans, logs)
-│   │   └── worker/         # River worker, log broker, drift scheduler
-│   └── migrations/         # SQL migration files (golang-migrate)
-├── ui/                     # SvelteKit frontend
+├── api/                      # Go module
+│   ├── cmd/
+│   │   ├── crucible-iap/     # API and worker (serve, worker, migrate, health, version)
+│   │   ├── crucible-agent/   # External worker agent
+│   │   └── crucible/         # CLI
+│   ├── internal/             # One package per domain. Among them:
+│   │   ├── server/           # Echo server and route registration
+│   │   ├── auth/             # OIDC, local login, JWT, state Basic auth
+│   │   ├── runs/             # Run lifecycle and log streaming
+│   │   ├── stacks/           # Stacks
+│   │   ├── state/            # Terraform HTTP backend
+│   │   ├── worker/           # River workers and schedulers
+│   │   ├── runner/           # Ephemeral Docker containers
+│   │   ├── queue/            # River job queue client
+│   │   ├── policy/           # OPA/Rego evaluation
+│   │   ├── vault/            # Encryption of stored secrets
+│   │   └── storage/          # S3/MinIO client
+│   └── migrations/           # golang-migrate SQL files
+├── ui/                       # SvelteKit frontend
 │   └── src/
-│       ├── lib/
-│       │   ├── api/        # Typed API client
-│       │   └── stores/     # Svelte 5 Rune stores
-│       └── routes/         # File-based routing
-├── runner/                 # Runner container image
-│   ├── Dockerfile
-│   └── entrypoint.sh       # Tool dispatcher (tofu/tf/ansible/pulumi)
-├── deploy/                 # Docker Compose deployment
-│   ├── docker-compose.yml  # Production stack
-│   ├── docker-compose.dev.yml
-│   ├── Dockerfile.api
-│   ├── Dockerfile.ui
-│   ├── caddy/Caddyfile
-│   ├── prometheus/         # Prometheus scrape config
-│   └── grafana/            # Grafana provisioning + dashboards
-└── docs/                   # Operator and developer documentation
-    ├── architecture.md     # This file
-    ├── operator-guide.md   # Deployment, backup, monitoring
-    ├── security.md         # Threat model, hardening checklist
-    └── policies.md         # Rego policy authoring guide
+│       ├── lib/              # API client, stores, components
+│       └── routes/           # File-based routing
+├── runner/                   # Runner image and entrypoint
+├── deploy/                   # Dockerfiles, Caddy, Prometheus, Grafana, dev Compose
+├── scripts/                  # CI and release checks
+├── docs/                     # Operator and developer documentation
+├── docker-compose.yml        # Full stack
+└── docker-compose.agent.yml  # Standalone agent
 ```
 
 ## Images for logos and icons

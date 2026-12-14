@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/ponack/crucible-iap/internal/audit"
 	"github.com/ponack/crucible-iap/internal/storage"
 )
 
@@ -26,12 +27,13 @@ type LegacyReader interface {
 }
 
 type LegacyAdopter struct {
-	pool   *pgxpool.Pool
-	reader LegacyReader
+	pool        *pgxpool.Pool
+	reader      LegacyReader
+	appendAudit func(context.Context, pgx.Tx, audit.Event) (int64, error)
 }
 
 func NewLegacyAdopter(pool *pgxpool.Pool, reader LegacyReader) *LegacyAdopter {
-	return &LegacyAdopter{pool: pool, reader: reader}
+	return &LegacyAdopter{pool: pool, reader: reader, appendAudit: audit.Append}
 }
 
 type legacyOutcome string
@@ -270,7 +272,9 @@ func loadLegacyEvidence(ctx context.Context, tx pgx.Tx, orgID, stackID, runID, p
 			 COALESCE(approved_at, CASE WHEN status IN ('finished', 'failed', 'canceled') AND started_at IS NOT NULL
 			                            THEN GREATEST(started_at, finished_at) END)
 		       END)
-		FROM runs WHERE stack_id = $1 AND ($2::uuid IS NULL OR id <> $2)
+		FROM runs r WHERE stack_id = $1 AND ($2::uuid IS NULL OR id <> $2)
+		  AND (pulumi_blocked_at IS NULL OR EXISTS (
+			SELECT 1 FROM pulumi_updates u WHERE u.run_id = r.id AND NOT u.dry_run))
 	`, stackID, nullableRunID(runID)).Scan(&ev.HistoryAt, &ev.MutationAt)
 	return ev, err
 }
@@ -346,28 +350,53 @@ func (a *LegacyAdopter) resolveStack(ctx context.Context, job *jobIdentity, orgI
 		return committedState(state, project, name, initialize)
 	}
 
-	ev, err := loadLegacyEvidence(ctx, tx, orgID, job.StackID, job.RunID, project, name)
-	if err != nil {
-		return State{}, err
-	}
+	var revision *int64
 	if exists {
-		ev.ExpectedRevision = &state.Revision
+		revision = &state.Revision
 	}
-	ev.Candidates, err = a.examine(ctx, project, name, "")
+	ev, err := a.gather(ctx, tx, orgID, job, project, name, revision)
 	if err != nil {
 		return State{}, err
 	}
-	candidate, outcome := decideLegacy(ev, job.StackID)
+	candidate, outcome, err := decideUnclaimed(ctx, tx, ev, job.StackID)
+	if err != nil {
+		return State{}, err
+	}
 	switch {
 	case outcome != "":
-		return State{}, &legacyDecision{Outcome: outcome, Evidence: ev}
+		return State{}, blockLegacy(ctx, tx, orgID, job, &legacyDecision{Outcome: outcome, Evidence: ev})
 	case candidate != nil:
-		return adoptLegacy(ctx, tx, orgID, job.StackID, ev, *candidate, initialize)
+		return a.adopt(ctx, tx, orgID, job.StackID, ev, *candidate, initialize)
 	case !initialize:
 		return State{}, ErrNotFound
 	default:
 		return startManaged(ctx, tx, orgID, job.StackID, ev, initial)
 	}
+}
+
+// gather collects what a first-run decision rests on: stack history and a
+// fresh lookup of the old store.
+func (a *LegacyAdopter) gather(ctx context.Context, tx pgx.Tx, orgID string, job *jobIdentity, project, name string, revision *int64) (legacyEvidence, error) {
+	ev, err := loadLegacyEvidence(ctx, tx, orgID, job.StackID, job.RunID, project, name)
+	if err != nil {
+		return ev, err
+	}
+	ev.ExpectedRevision = revision
+	ev.Candidates, err = a.examine(ctx, project, name, "")
+	return ev, err
+}
+
+// decideUnclaimed also sends an already consumed object to review.
+func decideUnclaimed(ctx context.Context, tx pgx.Tx, ev legacyEvidence, stackID string) (*legacyCandidate, legacyOutcome, error) {
+	candidate, outcome := decideLegacy(ev, stackID)
+	if candidate == nil {
+		return nil, outcome, nil
+	}
+	claimed, err := legacyClaimed(ctx, tx, stackID, candidate.Key)
+	if claimed {
+		return nil, legacyReviewRequired, nil
+	}
+	return candidate, outcome, err
 }
 
 // committedState answers from an existing row without consulting the old store.
@@ -382,9 +411,20 @@ func committedState(state State, project, name string, initialize bool) (State, 
 	}
 }
 
-// adoptLegacy commits the candidate. An init request still reports ErrExists,
+// blockLegacy commits the review before reporting the refusal.
+func blockLegacy(ctx context.Context, tx pgx.Tx, orgID string, job *jobIdentity, d *legacyDecision) error {
+	if err := recordReview(ctx, tx, orgID, job, d); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	return d
+}
+
+// adopt commits the candidate. An init request still reports ErrExists,
 // because the stack now exists, but only after the adoption is durable.
-func adoptLegacy(ctx context.Context, tx pgx.Tx, orgID, stackID string, ev legacyEvidence, c legacyCandidate, initialize bool) (State, error) {
+func (a *LegacyAdopter) adopt(ctx context.Context, tx pgx.Tx, orgID, stackID string, ev legacyEvidence, c legacyCandidate, initialize bool) (State, error) {
 	state, err := saveLegacyAdoption(ctx, tx, orgID, stackID, ev.Project, ev.Name, c)
 	if err != nil {
 		var dbErr *pgconn.PgError
@@ -393,9 +433,18 @@ func adoptLegacy(ctx context.Context, tx pgx.Tx, orgID, stackID string, ev legac
 		}
 		return State{}, err
 	}
+	if err := dismissReviews(ctx, tx, stackID); err != nil {
+		return State{}, err
+	}
+	eventID, err := a.appendAudit(ctx, tx, adoptedEvent(orgID, stackID, "", "system",
+		map[string]string{"candidate_id": candidateID(c), "mode": "automatic"}))
+	if err != nil {
+		return State{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return State{}, err
 	}
+	audit.Deliver(ctx, eventID, orgID)
 	if initialize {
 		return State{}, ErrExists
 	}
@@ -404,6 +453,9 @@ func adoptLegacy(ctx context.Context, tx pgx.Tx, orgID, stackID string, ev legac
 
 func startManaged(ctx context.Context, tx pgx.Tx, orgID, stackID string, ev legacyEvidence, initial json.RawMessage) (State, error) {
 	if err := initializeManagedState(ctx, tx, orgID, stackID, ev.Project, ev.Name, initial); err != nil {
+		return State{}, err
+	}
+	if err := dismissReviews(ctx, tx, stackID); err != nil {
 		return State{}, err
 	}
 	if ev.StartEmptyAt != nil {

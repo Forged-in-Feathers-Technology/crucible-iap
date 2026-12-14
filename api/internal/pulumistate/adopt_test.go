@@ -126,15 +126,17 @@ func TestLegacyPulumiExamine(t *testing.T) {
 type adoption struct {
 	fixture
 	reader     *legacyTestReader
+	adopter    *LegacyAdopter
 	name, path string
 }
 
 func newAdoption(t *testing.T) adoption {
 	t.Helper()
 	f := newFixture(t, false)
-	a := adoption{fixture: f, reader: &legacyTestReader{objects: map[string][]byte{}}, name: "crucible-" + f.job.StackID}
+	a := adoption{fixture: f, reader: &legacyTestReader{objects: map[string][]byte{}, at: time.Now()}, name: "crucible-" + f.job.StackID}
 	a.e = echo.New()
-	NewHandler(f.pool, testSecret, NewLegacyAdopter(f.pool, a.reader)).Register(a.e.Group(RoutePrefix))
+	a.adopter = NewLegacyAdopter(f.pool, a.reader)
+	NewHandler(f.pool, testSecret, a.adopter).Register(a.e.Group(RoutePrefix))
 	a.path = RoutePrefix + "/api/stacks/crucible/project/" + a.name
 	return a
 }

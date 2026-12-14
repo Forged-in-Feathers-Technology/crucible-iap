@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,6 +27,7 @@ import (
 	"github.com/ponack/crucible-iap/internal/outgoing"
 	"github.com/ponack/crucible-iap/internal/policies"
 	"github.com/ponack/crucible-iap/internal/policy"
+	"github.com/ponack/crucible-iap/internal/pulumistate"
 	"github.com/ponack/crucible-iap/internal/queue"
 	"github.com/ponack/crucible-iap/internal/quotas"
 	"github.com/ponack/crucible-iap/internal/registry"
@@ -96,7 +98,13 @@ func New(cfg *config.Config, pool *pgxpool.Pool, store *storage.Client, q *queue
 	// ── Global middleware ──────────────────────────────────────────────────────
 	e.Use(middleware.Recover())
 	e.Use(middleware.RequestID())
-	e.Use(middleware.RateLimiter(middleware.NewRateLimiterMemoryStore(200)))
+	e.Use(middleware.RateLimiterWithConfig(middleware.RateLimiterConfig{
+		Store: middleware.NewRateLimiterMemoryStore(200),
+		Skipper: func(c echo.Context) bool {
+			path := c.Request().URL.Path
+			return path == pulumistate.RoutePrefix || strings.HasPrefix(path, pulumistate.RoutePrefix+"/")
+		},
+	}))
 	e.Use(metrics.Middleware())
 
 	if cfg.IsDev() {
@@ -140,6 +148,7 @@ func newRateLimiter(rps rate.Limit, burst int) echo.MiddlewareFunc {
 
 func (s *Server) registerRoutes(store *storage.Client, q *queue.Client, policyHandler *policies.Handler, v *vault.Vault, n *notify.Notifier, oidc *oidcprovider.Provider) {
 	e := s.echo
+	s.registerPulumiRoutes(e)
 
 	authHandler := auth.NewHandler(s.cfg, s.pool)
 	registryHandler := registry.NewHandler(s.pool, store, s.cfg)
@@ -210,6 +219,11 @@ func (s *Server) registerRoutes(store *storage.Client, q *queue.Client, policyHa
 	s.registerRegistryRoutes(e, api, registryHandler, providersHandler, adminRole, member)
 	s.registerAgentRoutes(e, agentHandler, runHandler)
 	s.registerAdminRoutes(api, adminHandler, instanceAdmin)
+}
+
+func (s *Server) registerPulumiRoutes(e *echo.Echo) {
+	g := e.Group(pulumistate.RoutePrefix, pulumistate.RateLimiter())
+	pulumistate.NewHandler(s.pool, s.cfg.SecretKey).Register(g)
 }
 
 func (s *Server) registerPublicRoutes(

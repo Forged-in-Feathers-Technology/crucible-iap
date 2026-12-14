@@ -6,17 +6,43 @@ import (
 	"context"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/ponack/crucible-iap/internal/testutil"
 )
 
-func TestMigration086(t *testing.T) {
+// pulumiMigrationTx isolates SQL DDL from application packages sharing the
+// integration database. Only the columns migration 086 references are needed.
+func pulumiMigrationTx(t *testing.T, ctx context.Context) pgx.Tx {
+	t.Helper()
 	pool := testutil.Pool(t)
-	ctx := context.Background()
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	schema := pgx.Identifier{"pulumi_migration_" + uuid.NewString()}.Sanitize()
+	if _, err := tx.Exec(ctx, "CREATE SCHEMA "+schema+"; SET LOCAL search_path TO "+schema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `
+		CREATE TABLE organizations (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), slug text, name text);
+		CREATE TABLE users (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
+		CREATE TABLE stacks (
+			id uuid PRIMARY KEY DEFAULT gen_random_uuid(), org_id uuid REFERENCES organizations(id),
+			slug text, name text, tool text, repo_url text
+		);
+		CREATE TABLE runs (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), stack_id uuid REFERENCES stacks(id));
+	`); err != nil {
+		t.Fatal(err)
+	}
+	return tx
+}
+
+func TestMigration086(t *testing.T) {
+	ctx := context.Background()
+	tx := pulumiMigrationTx(t, ctx)
 	up := readMigration(t, "086_pulumi_state.up.sql")
 	down := readMigration(t, "086_pulumi_state.down.sql")
 	applyMigration(t, tx, down)

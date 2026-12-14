@@ -148,7 +148,7 @@ func newRateLimiter(rps rate.Limit, burst int) echo.MiddlewareFunc {
 
 func (s *Server) registerRoutes(store *storage.Client, q *queue.Client, policyHandler *policies.Handler, v *vault.Vault, n *notify.Notifier, oidc *oidcprovider.Provider) {
 	e := s.echo
-	s.registerPulumiRoutes(e)
+	s.registerPulumiRoutes(e, store)
 
 	authHandler := auth.NewHandler(s.cfg, s.pool)
 	registryHandler := registry.NewHandler(s.pool, store, s.cfg)
@@ -221,9 +221,10 @@ func (s *Server) registerRoutes(store *storage.Client, q *queue.Client, policyHa
 	s.registerAdminRoutes(api, adminHandler, instanceAdmin)
 }
 
-func (s *Server) registerPulumiRoutes(e *echo.Echo) {
+func (s *Server) registerPulumiRoutes(e *echo.Echo, store *storage.Client) {
 	g := e.Group(pulumistate.RoutePrefix, pulumistate.RateLimiter())
-	pulumistate.NewHandler(s.pool, s.cfg.SecretKey).Register(g)
+	legacy := pulumistate.NewLegacyAdopter(s.pool, store)
+	pulumistate.NewHandler(s.pool, s.cfg.SecretKey, legacy).Register(g)
 }
 
 func (s *Server) registerPublicRoutes(

@@ -38,10 +38,11 @@ var (
 type Handler struct {
 	store     Store
 	secretKey string
+	legacy    *LegacyAdopter
 }
 
-func NewHandler(pool *pgxpool.Pool, secretKey string) *Handler {
-	return &Handler{store: Store{pool: pool}, secretKey: secretKey}
+func NewHandler(pool *pgxpool.Pool, secretKey string, legacy *LegacyAdopter) *Handler {
+	return &Handler{store: Store{pool: pool}, secretKey: secretKey, legacy: legacy}
 }
 
 // RateLimiter limits the stack protocol separately from user API traffic.
@@ -192,14 +193,17 @@ func (h *Handler) namedState(c echo.Context, stackID string) (State, error) {
 
 func stateError(c echo.Context, err error) error {
 	var gate *gateError
+	var decision *legacyDecision
 	switch {
+	case errors.As(err, &decision):
+		return pulumiError(c, decision.status(), decision.Error())
 	case errors.As(err, &gate):
 		return pulumiError(c, gate.code, gate.msg)
 	case errors.Is(err, ErrNotFound):
 		return pulumiError(c, http.StatusNotFound, "stack not found")
 	case errors.Is(err, ErrInvalidDeployment):
 		return pulumiError(c, http.StatusBadRequest, err.Error())
-	case errors.Is(err, ErrInvalidCheckpoint), errors.Is(err, ErrLeaseUnavailable):
+	case errors.Is(err, ErrInvalidCheckpoint), errors.Is(err, ErrLeaseUnavailable), errors.Is(err, ErrDifferentStackIdentity):
 		return pulumiError(c, http.StatusConflict, err.Error())
 	default:
 		return internal(c, "state operation")
@@ -283,8 +287,8 @@ func (h *Handler) createStack(c echo.Context) error {
 	if err != nil {
 		return stateError(c, err)
 	}
-	err = h.store.Create(c.Request().Context(), jobClaims(c).StackID, c.Get(orgKey).(string),
-		c.Param("project"), in.Name, initial)
+	_, err = h.legacy.resolveStack(c.Request().Context(), jobClaims(c), c.Get(orgKey).(string),
+		c.Param("project"), in.Name, true, initial)
 	if errors.Is(err, ErrExists) {
 		return pulumiError(c, http.StatusConflict, "stack already exists")
 	}
@@ -346,7 +350,8 @@ func initialProvider(raw json.RawMessage) (json.RawMessage, error) {
 }
 
 func (h *Handler) getStack(c echo.Context) error {
-	s, err := h.namedState(c, jobClaims(c).StackID)
+	s, err := h.legacy.resolveStack(c.Request().Context(), jobClaims(c), c.Get(orgKey).(string),
+		c.Param("project"), c.Param("stack"), false, nil)
 	if err != nil {
 		return stateError(c, err)
 	}

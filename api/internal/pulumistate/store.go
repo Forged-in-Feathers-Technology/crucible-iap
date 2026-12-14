@@ -65,36 +65,6 @@ func (s Store) Get(ctx context.Context, stackID string) (State, error) {
 	return v, err
 }
 
-func (s Store) Create(ctx context.Context, stackID, orgID, project, name string, initial json.RawMessage) error {
-	var compressed []byte
-	if len(initial) > 0 {
-		var err error
-		compressed, err = compressDeployment(initial)
-		if err != nil {
-			return err
-		}
-	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if err := lockStack(ctx, tx, stackID); err != nil {
-		return err
-	}
-	tag, err := tx.Exec(ctx, `
-		INSERT INTO pulumi_states (stack_id, former_stack_id, org_id, project, name, deployment)
-		VALUES ($1, $1, $2, $3, $4, $5) ON CONFLICT (stack_id) DO NOTHING
-	`, stackID, orgID, project, name, compressed)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrExists
-	}
-	return tx.Commit(ctx)
-}
-
 func (s Store) Export(ctx context.Context, stackID string) (json.RawMessage, error) {
 	var compressed []byte
 	if err := s.pool.QueryRow(ctx, `SELECT deployment FROM pulumi_states WHERE stack_id = $1`, stackID).Scan(&compressed); err != nil {

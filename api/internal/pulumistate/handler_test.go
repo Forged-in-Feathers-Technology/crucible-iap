@@ -54,7 +54,7 @@ func newFixture(t *testing.T, seed bool) fixture {
 
 func testRouter(pool *pgxpool.Pool) *echo.Echo {
 	e := echo.New()
-	NewHandler(pool, testSecret).Register(e.Group(RoutePrefix))
+	NewHandler(pool, testSecret, NewLegacyAdopter(pool, &legacyTestReader{})).Register(e.Group(RoutePrefix))
 	return e
 }
 

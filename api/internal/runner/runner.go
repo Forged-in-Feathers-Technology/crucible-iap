@@ -201,6 +201,14 @@ func ExecutionRunType(tool, phase, originalType string) string {
 	return phase
 }
 
+// JobPhase is the phase the managed Pulumi API trusts in runner job tokens.
+func JobPhase(execRunType string) string {
+	if execRunType == "apply" || execRunType == "apply-destroy" {
+		return "apply"
+	}
+	return "preview"
+}
+
 // runEnv builds the container environment for one run. ExtraEnv (decrypted
 // stack env vars) comes after Crucible's own CRUCIBLE_* entries so operators can
 // override tool behaviour without touching the image; OIDC entries come last.

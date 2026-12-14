@@ -24,6 +24,7 @@ import (
 	"github.com/ponack/crucible-iap/internal/runner"
 	"github.com/ponack/crucible-iap/internal/runs"
 	"github.com/ponack/crucible-iap/internal/secretstore"
+	"github.com/ponack/crucible-iap/internal/settings"
 	"github.com/ponack/crucible-iap/internal/storage"
 	"github.com/ponack/crucible-iap/internal/vault"
 	"github.com/ponack/crucible-iap/internal/varsets"
@@ -145,7 +146,8 @@ func (h *Handler) Claim(c echo.Context) error {
 		return fmt.Errorf("load stack: %w", err)
 	}
 
-	jobToken, err := h.issueJobToken(cr.runID, cr.stackID)
+	execType := runner.ExecutionRunType(cr.tool, runType, cr.runType)
+	jobToken, err := h.issueJobToken(cr.runID, cr.stackID, runner.JobPhase(execType), h.runnerJobTimeout(ctx))
 	if err != nil {
 		return fmt.Errorf("issue job token: %w", err)
 	}
@@ -164,7 +166,7 @@ func (h *Handler) Claim(c echo.Context) error {
 		RepoURL:      cr.repoURL,
 		RepoBranch:   cr.repoBranch,
 		ProjectRoot:  cr.projectRoot,
-		RunType:      runner.ExecutionRunType(cr.tool, runType, cr.runType),
+		RunType:      execType,
 		AutoApply:    cr.autoApply,
 		VarOverrides: cr.varOverrides,
 		Env:          env,
@@ -304,14 +306,25 @@ func (h *Handler) loadEnv(ctx context.Context, orgID, stackID, runID, apiURL str
 	return vcsToken, append(append(storeEnv, varSetEnv...), builtinEnv...)
 }
 
-func (h *Handler) issueJobToken(runID, stackID string) (string, error) {
+func (h *Handler) runnerJobTimeout(ctx context.Context) int {
+	sysSettings, err := settings.Load(ctx, h.pool, h.cfg)
+	if err != nil {
+		slog.Warn("agent: failed to load system settings, using configured job timeout", "err", err)
+		return h.cfg.RunnerJobTimeoutMinutes
+	}
+	return sysSettings.RunnerJobTimeoutMins
+}
+
+func (h *Handler) issueJobToken(runID, stackID, phase string, timeoutMins int) (string, error) {
+	now := time.Now()
 	claims := jwt.MapClaims{
 		"run_id":   runID,
 		"stack_id": stackID,
 		"iss":      "crucible",
 		"aud":      []string{"runner"},
-		"iat":      time.Now().Unix(),
-		"exp":      time.Now().Add(time.Duration(h.cfg.RunnerJobTimeoutMinutes+5) * time.Minute).Unix(),
+		"phase":    phase,
+		"iat":      now.Unix(),
+		"exp":      now.Add(time.Duration(timeoutMins+5) * time.Minute).Unix(),
 	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(h.cfg.SecretKey))
 }

@@ -5,6 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/labstack/echo/v4"
 	"github.com/ponack/crucible-iap/internal/auth"
@@ -19,7 +22,7 @@ func TestIssueJobToken_RefusedByJWTMiddleware(t *testing.T) {
 		RunnerJobTimeoutMinutes: 30,
 	}
 	issuer := &Handler{cfg: cfg}
-	token, err := issuer.issueJobToken("run-1", "stack-1")
+	token, err := issuer.issueJobToken("run-1", "stack-1", "preview", cfg.RunnerJobTimeoutMinutes)
 	if err != nil {
 		t.Fatalf("issueJobToken: %v", err)
 	}
@@ -48,6 +51,47 @@ func TestIssueJobToken_RefusedByJWTMiddleware(t *testing.T) {
 			}
 			if called {
 				t.Fatal("next handler was called")
+			}
+		})
+	}
+}
+
+func TestIssueJobToken_PhaseAndEffectiveTimeout(t *testing.T) {
+	cfg := &config.Config{SecretKey: "test-key", RunnerJobTimeoutMinutes: 30}
+	issuer := &Handler{cfg: cfg}
+	for _, tc := range []struct {
+		phase   string
+		timeout int
+	}{
+		{"apply", 240},
+		{"preview", 60},
+	} {
+		t.Run(tc.phase, func(t *testing.T) {
+			signed, err := issuer.issueJobToken("run-1", "stack-1", tc.phase, tc.timeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			claims := jwt.MapClaims{}
+			_, err = jwt.ParseWithClaims(signed, claims, func(*jwt.Token) (any, error) {
+				return []byte(cfg.SecretKey), nil
+			}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithAudience("runner"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if claims["phase"] != tc.phase {
+				t.Fatalf("phase = %v, want %s", claims["phase"], tc.phase)
+			}
+			issued, err := claims.GetIssuedAt()
+			if err != nil || issued == nil {
+				t.Fatalf("invalid issue time: %v", err)
+			}
+			expires, err := claims.GetExpirationTime()
+			if err != nil || expires == nil {
+				t.Fatalf("invalid expiry: %v", err)
+			}
+			want := time.Duration(tc.timeout+5) * time.Minute
+			if got := expires.Sub(issued.Time); got != want {
+				t.Fatalf("token lifetime = %s, want %s", got, want)
 			}
 		})
 	}

@@ -10,7 +10,7 @@ Thank you for your interest in contributing. This document covers everything you
 
 ## Development setup
 
-Requirements: Go 1.23+, Node.js 22+, pnpm, Docker Engine 24+
+Requirements: Go 1.26+, Node.js 22+, pnpm, Docker Engine 24+
 
 ```bash
 # Clone

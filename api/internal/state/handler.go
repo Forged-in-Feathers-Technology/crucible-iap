@@ -314,30 +314,9 @@ func (h *Handler) GetLiveResource(c echo.Context) error {
 		return err
 	}
 
-	data, err := h.reader.Read(ctx, stackID)
-	if errors.Is(err, statebackend.ErrStateMissing) {
-		return echo.NewHTTPError(http.StatusConflict, err.Error())
-	}
+	cfnType, id, err := h.liveResourceIdentity(ctx, stackID, address, c.QueryParam("mode"), c.QueryParam("index"))
 	if err != nil {
-		slog.Error("state: live resource read failed", "stack_id", stackID, "err", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to read state")
-	}
-	if data == nil {
-		return echo.NewHTTPError(http.StatusNotFound, "resource not found")
-	}
-
-	rtype, id, err := resourceIdentity(data, address, c.QueryParam("mode"), c.QueryParam("index"))
-	switch {
-	case errors.Is(err, errResourceNotFound):
-		return echo.NewHTTPError(http.StatusNotFound, "resource not found")
-	case errors.Is(err, errLiveNoIdentifier):
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, err.Error())
-	case err != nil:
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to parse state")
-	}
-	cfnType, ok := cloudControlTypes[rtype]
-	if !ok {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, errLiveUnsupportedType.Error()+": "+rtype)
+		return err
 	}
 
 	// Same sources and precedence a run gets: external secret store, then
@@ -378,6 +357,35 @@ func (h *Handler) GetLiveResource(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadGateway, "failed to reach AWS")
 	}
 	return c.JSONBlob(http.StatusOK, props)
+}
+
+func (h *Handler) liveResourceIdentity(ctx context.Context, stackID, address, mode, index string) (string, string, error) {
+	data, err := h.reader.Read(ctx, stackID)
+	if errors.Is(err, statebackend.ErrStateMissing) {
+		return "", "", echo.NewHTTPError(http.StatusConflict, err.Error())
+	}
+	if err != nil {
+		slog.Error("state: live resource read failed", "stack_id", stackID, "err", err)
+		return "", "", echo.NewHTTPError(http.StatusInternalServerError, "failed to read state")
+	}
+	if data == nil {
+		return "", "", echo.NewHTTPError(http.StatusNotFound, "resource not found")
+	}
+
+	rtype, id, err := resourceIdentity(data, address, mode, index)
+	switch {
+	case errors.Is(err, errResourceNotFound):
+		return "", "", echo.NewHTTPError(http.StatusNotFound, "resource not found")
+	case errors.Is(err, errLiveNoIdentifier):
+		return "", "", echo.NewHTTPError(http.StatusUnprocessableEntity, err.Error())
+	case err != nil:
+		return "", "", echo.NewHTTPError(http.StatusInternalServerError, "failed to parse state")
+	}
+	cfnType, ok := cloudControlTypes[rtype]
+	if !ok {
+		return "", "", echo.NewHTTPError(http.StatusUnprocessableEntity, errLiveUnsupportedType.Error()+": "+rtype)
+	}
+	return cfnType, id, nil
 }
 
 // POST /api/v1/state/:stackID — update state (caller must hold the lock)

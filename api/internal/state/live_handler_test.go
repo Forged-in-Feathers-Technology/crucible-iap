@@ -35,122 +35,136 @@ type liveCall struct {
 	region, typ, ident string
 }
 
-func TestGetLiveResource(t *testing.T) {
-	pool := testutil.Pool(t)
-	v := vault.NewWithSalt("test-secret", []byte("test-salt"))
-	orgID := testutil.InsertOrg(t, pool)
-	stackID := testutil.InsertStack(t, pool, orgID)
+type liveResourceFixture struct {
+	t                     *testing.T
+	pool                  *pgxpool.Pool
+	vault                 *vault.Vault
+	handler               *Handler
+	orgID, stackID        string
+	admin, member, viewer string
+	calls                 []liveCall
+	fetchErr              error
+}
 
-	var calls []liveCall
-	var fetchErr error
-	h := &Handler{
-		pool:   pool,
-		vault:  v,
+func newLiveResourceFixture(t *testing.T) *liveResourceFixture {
+	t.Helper()
+	f := &liveResourceFixture{t: t, pool: testutil.Pool(t), vault: vault.NewWithSalt("test-secret", []byte("test-salt"))}
+	f.orgID = testutil.InsertOrg(t, f.pool)
+	f.stackID = testutil.InsertStack(t, f.pool, f.orgID)
+	f.admin = testutil.InsertUser(t, f.pool)
+	f.member = testutil.InsertUser(t, f.pool)
+	f.viewer = testutil.InsertUser(t, f.pool)
+	addOrgMember(t, f.pool, f.orgID, f.admin, "admin")
+	addOrgMember(t, f.pool, f.orgID, f.member, "member")
+	addOrgMember(t, f.pool, f.orgID, f.viewer, "member")
+	f.handler = &Handler{
+		pool:   f.pool,
+		vault:  f.vault,
 		reader: fakeReader{data: []byte(identityState)},
 		liveFetch: func(_ context.Context, c awsCreds, region, typ, id string) (json.RawMessage, error) {
-			calls = append(calls, liveCall{c, region, typ, id})
-			if fetchErr != nil {
-				return nil, fetchErr
+			f.calls = append(f.calls, liveCall{c, region, typ, id})
+			if f.fetchErr != nil {
+				return nil, f.fetchErr
 			}
 			return json.RawMessage(`{"BucketName":"my-logs"}`), nil
 		},
 	}
+	return f
+}
 
-	admin := testutil.InsertUser(t, pool)
-	member := testutil.InsertUser(t, pool)
-	viewer := testutil.InsertUser(t, pool)
-	addOrgMember(t, pool, orgID, admin, "admin")
-	addOrgMember(t, pool, orgID, member, "member")
-	addOrgMember(t, pool, orgID, viewer, "member")
+func (f *liveResourceFixture) addCredentials(t *testing.T) {
+	t.Helper()
+	addStackEnv(t, f.pool, f.vault, f.orgID, f.stackID, "AWS_ACCESS_KEY_ID", "AKIATEST")
+	addStackEnv(t, f.pool, f.vault, f.orgID, f.stackID, "AWS_SECRET_ACCESS_KEY", "secret-test")
+	addStackEnv(t, f.pool, f.vault, f.orgID, f.stackID, "AWS_DEFAULT_REGION", "us-west-2")
+}
 
-	run := func(userID, address string) (int, string, error) {
-		rec, err := callAsAddress(t, h.GetLiveResource, stackID, orgID, userID, address)
-		return rec.Code, rec.Body.String(), err
+func (f *liveResourceFixture) run(userID, address string) (int, string, error) {
+	rec, err := callAsAddress(f.t, f.handler.GetLiveResource, f.stackID, f.orgID, userID, address)
+	return rec.Code, rec.Body.String(), err
+}
+
+func TestGetLiveResourceRequiresCredentials(t *testing.T) {
+	f := newLiveResourceFixture(t)
+	_, _, err := f.run(f.admin, "aws_s3_bucket.logs")
+	if httpCode(err) != http.StatusUnprocessableEntity {
+		t.Fatalf("want 422, got %v", err)
 	}
-	t.Run("no AWS credentials on the stack is 422", func(t *testing.T) {
-		_, _, err := run(admin, "aws_s3_bucket.logs")
-		if httpCode(err) != http.StatusUnprocessableEntity {
-			t.Fatalf("want 422, got %v", err)
-		}
-		if len(calls) != 0 {
-			t.Fatal("AWS must not be called without credentials")
-		}
-	})
+	if len(f.calls) != 0 {
+		t.Fatal("AWS must not be called without credentials")
+	}
+}
 
-	addStackEnv(t, pool, v, orgID, stackID, "AWS_ACCESS_KEY_ID", "AKIATEST")
-	addStackEnv(t, pool, v, orgID, stackID, "AWS_SECRET_ACCESS_KEY", "secret-test")
-	addStackEnv(t, pool, v, orgID, stackID, "AWS_DEFAULT_REGION", "us-west-2")
+func TestGetLiveResourceReturnsProperties(t *testing.T) {
+	f := newLiveResourceFixture(t)
+	f.addCredentials(t)
+	status, body, err := f.run(f.admin, "aws_s3_bucket.logs")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("want 200, got %d %v", status, err)
+	}
+	if body != `{"BucketName":"my-logs"}`+"\n" && body != `{"BucketName":"my-logs"}` {
+		t.Fatalf("body = %q", body)
+	}
+	if len(f.calls) != 1 {
+		t.Fatalf("calls = %d", len(f.calls))
+	}
+	got := f.calls[0]
+	if got.creds.AccessKeyID != "AKIATEST" || got.creds.SecretAccessKey != "secret-test" ||
+		got.region != "us-west-2" || got.typ != "AWS::S3::Bucket" || got.ident != "my-logs" {
+		t.Fatalf("fetch args = %+v", got)
+	}
+}
 
-	t.Run("admin gets the AWS properties, called with the stack credentials", func(t *testing.T) {
-		status, body, err := run(admin, "aws_s3_bucket.logs")
-		if err != nil || status != http.StatusOK {
-			t.Fatalf("want 200, got %d %v", status, err)
-		}
-		if body != `{"BucketName":"my-logs"}`+"\n" && body != `{"BucketName":"my-logs"}` {
-			t.Fatalf("body = %q", body)
-		}
-		if len(calls) != 1 {
-			t.Fatalf("calls = %d", len(calls))
-		}
-		got := calls[0]
-		if got.creds.AccessKeyID != "AKIATEST" || got.creds.SecretAccessKey != "secret-test" ||
-			got.region != "us-west-2" || got.typ != "AWS::S3::Bucket" || got.ident != "my-logs" {
-			t.Fatalf("fetch args = %+v", got)
-		}
-	})
+func TestGetLiveResourceRejectsUnsupportedTypes(t *testing.T) {
+	f := newLiveResourceFixture(t)
+	h2 := *f.handler
+	h2.reader = fakeReader{data: []byte(`{"resources":[{"mode":"managed","type":"aws_made_up","name":"x","instances":[{"attributes":{"id":"1"}}]}]}`)}
+	rec, err := callAsAddress(t, h2.GetLiveResource, f.stackID, f.orgID, f.admin, "aws_made_up.x")
+	if httpCode(err) != http.StatusUnprocessableEntity {
+		t.Fatalf("want 422, got %d %v", rec.Code, err)
+	}
+}
 
-	t.Run("unsupported resource type is 422", func(t *testing.T) {
-		// aws_vpc has no id in the fixture; use a type that is not in the table.
-		h2 := *h
-		h2.reader = fakeReader{data: []byte(`{"resources":[{"mode":"managed","type":"aws_made_up","name":"x","instances":[{"attributes":{"id":"1"}}]}]}`)}
-		rec, err := callAsAddress(t, h2.GetLiveResource, stackID, orgID, admin, "aws_made_up.x")
-		if httpCode(err) != http.StatusUnprocessableEntity {
-			t.Fatalf("want 422, got %d %v", rec.Code, err)
-		}
-	})
+func TestGetLiveResourceMapsAWSErrors(t *testing.T) {
+	f := newLiveResourceFixture(t)
+	f.addCredentials(t)
+	cases := []struct {
+		name string
+		err  error
+		code int
+	}{
+		{"not found", &awsAPIError{Status: 400, Code: "ResourceNotFoundException", Message: "gone"}, http.StatusNotFound},
+		{"AWS failure", &awsAPIError{Status: 403, Code: "AccessDeniedException", Message: "no"}, http.StatusBadGateway},
+		{"transport failure", errors.New("dial tcp: boom"), http.StatusBadGateway},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f.fetchErr = tc.err
+			if _, _, err := f.run(f.admin, "aws_s3_bucket.logs"); httpCode(err) != tc.code {
+				t.Fatalf("want %d, got %v", tc.code, err)
+			}
+		})
+	}
+}
 
-	t.Run("AWS not-found is 404 and other AWS errors are 502", func(t *testing.T) {
-		fetchErr = &awsAPIError{Status: 400, Code: "ResourceNotFoundException", Message: "gone"}
-		if _, _, err := run(admin, "aws_s3_bucket.logs"); httpCode(err) != http.StatusNotFound {
-			t.Fatalf("want 404, got %v", err)
-		}
-		fetchErr = &awsAPIError{Status: 403, Code: "AccessDeniedException", Message: "no"}
-		if _, _, err := run(admin, "aws_s3_bucket.logs"); httpCode(err) != http.StatusBadGateway {
-			t.Fatalf("want 502, got %v", err)
-		}
-		fetchErr = errors.New("dial tcp: boom")
-		if _, _, err := run(admin, "aws_s3_bucket.logs"); httpCode(err) != http.StatusBadGateway {
-			t.Fatalf("want 502, got %v", err)
-		}
-		fetchErr = nil
-	})
-
-	t.Run("unrestricted stack: org member (approver) allowed", func(t *testing.T) {
-		if status, _, err := run(member, "aws_s3_bucket.logs"); err != nil || status != http.StatusOK {
-			t.Fatalf("want 200, got %d %v", status, err)
-		}
-	})
-
-	// Restrict the stack: only `viewer` is listed, as a viewer.
-	addStackMember(t, pool, stackID, viewer, "viewer")
-	before := len(calls)
-
-	t.Run("restricted stack: stack viewer is forbidden", func(t *testing.T) {
-		if _, _, err := run(viewer, "aws_s3_bucket.logs"); httpCode(err) != http.StatusForbidden {
-			t.Fatalf("want 403, got %v", err)
-		}
-	})
-	t.Run("restricted stack: unlisted org member is refused", func(t *testing.T) {
-		if _, _, err := run(member, "aws_s3_bucket.logs"); !deniedByAccess(err) {
-			t.Fatalf("want access refusal, got %v", err)
-		}
-	})
-	t.Run("restricted stack: org admin allowed", func(t *testing.T) {
-		if status, _, err := run(admin, "aws_s3_bucket.logs"); err != nil || status != http.StatusOK {
-			t.Fatalf("want 200, got %d %v", status, err)
-		}
-	})
-	if got := len(calls) - before; got != 1 {
+func TestGetLiveResourceEnforcesStackRoles(t *testing.T) {
+	f := newLiveResourceFixture(t)
+	f.addCredentials(t)
+	if status, _, err := f.run(f.member, "aws_s3_bucket.logs"); err != nil || status != http.StatusOK {
+		t.Fatalf("want unrestricted approver role to pass, got %d %v", status, err)
+	}
+	addStackMember(t, f.pool, f.stackID, f.viewer, "viewer")
+	before := len(f.calls)
+	if _, _, err := f.run(f.viewer, "aws_s3_bucket.logs"); httpCode(err) != http.StatusForbidden {
+		t.Fatalf("want stack viewer to get 403, got %v", err)
+	}
+	if _, _, err := f.run(f.member, "aws_s3_bucket.logs"); !deniedByAccess(err) {
+		t.Fatalf("want unlisted org member to be refused, got %v", err)
+	}
+	if status, _, err := f.run(f.admin, "aws_s3_bucket.logs"); err != nil || status != http.StatusOK {
+		t.Fatalf("want org admin to pass, got %d %v", status, err)
+	}
+	if got := len(f.calls) - before; got != 1 {
 		t.Fatalf("AWS calls in restricted section = %d, want 1 (admin only)", got)
 	}
 }

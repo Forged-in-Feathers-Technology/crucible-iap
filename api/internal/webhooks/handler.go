@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 
@@ -30,6 +31,18 @@ type Handler struct {
 
 func NewHandler(pool *pgxpool.Pool, q *queue.Client) *Handler {
 	return &Handler{pool: pool, q: q}
+}
+
+// runnerAPIURL is the URL runner containers use to call back to the API (state
+// backend, locks, status). RUNNER_API_URL wins, as it does for runs started from
+// the UI; otherwise the request's own scheme and host are used. Without this, a
+// run started by a webhook that arrived through a public tunnel would send its
+// runner to the tunnel hostname, which the runner network cannot or should not use.
+func runnerAPIURL(c echo.Context) string {
+	if u := os.Getenv("RUNNER_API_URL"); u != "" {
+		return u
+	}
+	return c.Scheme() + "://" + c.Request().Host
 }
 
 // Receive handles incoming webhook payloads from GitHub, GitLab, Gitea, or Gogs.
@@ -205,7 +218,7 @@ func (h *Handler) dispatchEvent(
 		return fmt.Errorf("insert run: %w", err)
 	}
 
-	apiURL := c.Scheme() + "://" + c.Request().Host
+	apiURL := runnerAPIURL(c)
 	if err := h.maybeEnqueueRun(ctx, workerPoolID, queue.RunJobArgs{
 		RunID:       runID,
 		StackID:     stackID,
@@ -213,7 +226,7 @@ func (h *Handler) dispatchEvent(
 		ToolVersion: toolVersion,
 		RunnerImage: img,
 		RepoURL:     repoURL,
-		RepoBranch:  repoBranch,
+		RepoBranch:  runBranch(event, repoBranch),
 		ProjectRoot: projectRoot,
 		RunType:     event.runType,
 		APIURL:      apiURL,
@@ -412,7 +425,7 @@ func (h *Handler) Redeliver(c echo.Context) error {
 		return fmt.Errorf("insert run: %w", err)
 	}
 
-	apiURL := c.Scheme() + "://" + c.Request().Host
+	apiURL := runnerAPIURL(c)
 	if _, err := h.q.EnqueueRun(ctx, queue.RunJobArgs{
 		RunID:       runID,
 		StackID:     stackID,
@@ -420,7 +433,7 @@ func (h *Handler) Redeliver(c echo.Context) error {
 		ToolVersion: toolVersion,
 		RunnerImage: img,
 		RepoURL:     repoURL,
-		RepoBranch:  repoBranch,
+		RepoBranch:  runBranch(event, repoBranch),
 		ProjectRoot: projectRoot,
 		RunType:     event.runType,
 		APIURL:      apiURL,
@@ -495,7 +508,7 @@ func (h *Handler) handlePRClose(ctx context.Context, c echo.Context, orgID, stac
 	if runnerImage != nil {
 		img = *runnerImage
 	}
-	apiURL := c.Scheme() + "://" + c.Request().Host
+	apiURL := runnerAPIURL(c)
 	if _, err := h.q.EnqueueRun(ctx, queue.RunJobArgs{
 		RunID:       runID,
 		StackID:     previewStackID,
@@ -1129,4 +1142,15 @@ func intToNil(n int) any {
 		return nil
 	}
 	return n
+}
+
+// runBranch picks the branch the runner clones. A proposed (PR/MR) run plans
+// the change under review, so it clones the PR's head branch. Every other run
+// type uses the stack's configured branch. Fork PRs are not supported: their
+// head branch does not exist in the stack's repository.
+func runBranch(event *webhookEvent, stackBranch string) string {
+	if event.runType == "proposed" && event.branch != "" {
+		return event.branch
+	}
+	return stackBranch
 }

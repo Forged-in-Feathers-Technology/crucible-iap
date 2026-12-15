@@ -96,6 +96,27 @@ upload_plan_json() {
         -H "Content-Type: application/json" \
         --data-binary "@/workspace/plan.json" \
         || log "warn: plan JSON upload failed"
+    report_plan_counts /workspace/plan.json
+}
+
+# Count resource changes in a Terraform/OpenTofu plan JSON and report them, so
+# PR comments show real numbers. A replacement ("delete" and "create") counts as
+# one add and one destroy, matching the "Plan: N to add, N to destroy" line.
+report_plan_counts() {
+    local json_file="$1"
+    local counts
+    if ! counts=$(jq -c '[.resource_changes[]?.change.actions] as $a
+        | {add: ([$a[] | select(index("create"))] | length),
+           change: ([$a[] | select(index("update"))] | length),
+           destroy: ([$a[] | select(index("delete"))] | length)}' "${json_file}" 2>/dev/null); then
+        log "warn: could not count plan changes — skipping summary"
+        return 0
+    fi
+    log "plan summary: ${counts}"
+    curl -sf -X POST "${CRUCIBLE_API_URL}/api/v1/internal/runs/${CRUCIBLE_RUN_ID}/plan-summary" \
+        "${API_HEADERS[@]}" \
+        -d "${counts}" \
+        || log "warn: failed to report plan summary"
 }
 
 # ── Infracost ─────────────────────────────────────────────────────────────────

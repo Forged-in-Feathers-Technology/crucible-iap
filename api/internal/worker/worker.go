@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ponack/crucible-iap/internal/config"
 	"github.com/ponack/crucible-iap/internal/envvars"
+	"github.com/ponack/crucible-iap/internal/githubapp"
 	"github.com/ponack/crucible-iap/internal/notify"
 	"github.com/ponack/crucible-iap/internal/oidcprovider"
 	"github.com/ponack/crucible-iap/internal/policy"
@@ -186,6 +187,7 @@ func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) 
 	if err := w.setStatus(ctx, orgID, args.RunID, "planning", nil); err != nil {
 		return err
 	}
+	go w.notifier.RunStarted(context.Background(), args.RunID)
 
 	// Collect all log output in memory while also broadcasting live via PG NOTIFY.
 	var logBuf bytes.Buffer
@@ -252,6 +254,13 @@ func (w *RunWorker) loadRunEnv(ctx context.Context, log *slog.Logger, stackID, a
 	vcsToken, err := secretstore.LoadVCSToken(ctx, w.pool, w.vault, stackID)
 	if err != nil {
 		log.Warn("failed to load VCS token", "err", err)
+	}
+	// A stack bound to a GitHub App installation clones with a freshly minted
+	// installation token; on failure it keeps the PAT integration's token.
+	if tok, err := githubapp.CloneToken(ctx, w.pool, w.vault, stackID); err != nil {
+		log.Warn("failed to mint GitHub App clone token; using PAT if any", "err", err)
+	} else if tok != "" {
+		vcsToken = tok
 	}
 	storeEnv, err := secretstore.LoadForStack(ctx, w.pool, w.vault, stackID)
 	if err != nil {

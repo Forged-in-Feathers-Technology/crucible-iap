@@ -205,6 +205,14 @@ export interface StateResource {
 	module?: string;
 	mode: string;
 	instance_count: number;
+	display_name: string;
+}
+
+export interface StateOutput {
+	name: string;
+	type: unknown;
+	value: unknown;
+	sensitive: boolean;
 }
 
 export interface StateVersion {
@@ -520,6 +528,12 @@ export const stacks = {
 
 	state: {
 		resources: (stackID: string) => request<StateResource[]>(`/stacks/${stackID}/state/resources`),
+		outputs: (stackID: string) => request<StateOutput[]>(`/stacks/${stackID}/state/outputs`),
+		// One resource as stored in state (all instances), with sensitive attributes redacted.
+		resource: (stackID: string, address: string, mode: string) =>
+			request<Record<string, unknown>>(
+				`/stacks/${stackID}/state/resource?address=${encodeURIComponent(address)}&mode=${encodeURIComponent(mode)}`
+			),
 		versions: (stackID: string) => request<StateVersion[]>(`/stacks/${stackID}/state/versions`),
 		versionDiff: (stackID: string, versionID: string) =>
 			request<StateDiff>(`/stacks/${stackID}/state/versions/${versionID}/diff`),

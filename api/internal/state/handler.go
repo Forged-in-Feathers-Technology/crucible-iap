@@ -12,16 +12,21 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
+	"github.com/ponack/crucible-iap/internal/access"
 	"github.com/ponack/crucible-iap/internal/audit"
 	"github.com/ponack/crucible-iap/internal/auth"
+	"github.com/ponack/crucible-iap/internal/envvars"
+	"github.com/ponack/crucible-iap/internal/secretstore"
 	"github.com/ponack/crucible-iap/internal/statebackend"
 	"github.com/ponack/crucible-iap/internal/storage"
+	"github.com/ponack/crucible-iap/internal/varsets"
 	"github.com/ponack/crucible-iap/internal/vault"
 )
 
@@ -30,6 +35,9 @@ type Handler struct {
 	storage *storage.Client
 	vault   *vault.Vault
 	reader  stateReader
+
+	// liveFetch looks a resource up in AWS; nil uses Cloud Control. Tests replace it.
+	liveFetch liveFetcher
 }
 
 type LockInfo struct {
@@ -92,10 +100,31 @@ type StateResource struct {
 	Module        string `json:"module,omitempty"`
 	Mode          string `json:"mode"`
 	InstanceCount int    `json:"instance_count"`
+	// DisplayName is a human-readable name taken from the first instance's
+	// attributes (name, then the Name tag, then id); empty when none is set.
+	DisplayName string `json:"display_name"`
+}
+
+// requireStackRead enforces stack-level RBAC (internal/access) for the
+// read-only state endpoints: once a stack has any stack_members row, only listed
+// members and org admins may read it. Callers outside that set get the same 404
+// as a stack that does not exist, matching the stack list and detail endpoints.
+// Service-account tokens carry an org-level role and skip the per-stack lookup,
+// as the runs handlers do.
+func requireStackRead(c echo.Context, pool *pgxpool.Pool, stackID, orgID string) error {
+	if saRole, ok := c.Get("saRole").(string); ok && saRole != "" {
+		return nil
+	}
+	userID, _ := c.Get("userID").(string)
+	role, err := access.StackRole(c.Request().Context(), pool, stackID, userID, orgID)
+	if err != nil || role == "" {
+		return echo.NewHTTPError(http.StatusNotFound, "stack not found")
+	}
+	return nil
 }
 
 // ListResources parses the current state and returns the resource list.
-// GET /api/v1/stacks/:id/state/resources — JWT auth, any org member.
+// GET /api/v1/stacks/:id/state/resources — JWT auth; org member with access to the stack.
 func (h *Handler) ListResources(c echo.Context) error {
 	stackID := c.Param("id")
 	orgID := c.Get("orgID").(string)
@@ -106,6 +135,10 @@ func (h *Handler) ListResources(c echo.Context) error {
 		SELECT EXISTS(SELECT 1 FROM stacks WHERE id = $1 AND org_id = $2)
 	`, stackID, orgID).Scan(&exists); err != nil || !exists {
 		return echo.NewHTTPError(http.StatusNotFound, "stack not found")
+	}
+
+	if err := requireStackRead(c, h.pool, stackID, orgID); err != nil {
+		return err
 	}
 
 	// Same guarded read as runs (D-05, D-06): missing state with recorded history
@@ -137,20 +170,214 @@ func (h *Handler) ListResources(c echo.Context) error {
 
 	out := make([]StateResource, 0, len(raw.Resources))
 	for _, r := range raw.Resources {
-		addr := r.Type + "." + r.Name
-		if r.Module != "" {
-			addr = r.Module + "." + addr
-		}
 		out = append(out, StateResource{
-			Address:       addr,
+			Address:       resourceAddress(r.Module, r.Type, r.Name),
 			Type:          r.Type,
 			Name:          r.Name,
 			Module:        r.Module,
 			Mode:          r.Mode,
 			InstanceCount: len(r.Instances),
+			DisplayName:   displayName(r.Instances),
 		})
 	}
 	return c.JSON(http.StatusOK, out)
+}
+
+// ListOutputs returns the state's root outputs; outputs Terraform marked
+// sensitive come back as "(sensitive)".
+// GET /api/v1/stacks/:id/state/outputs — JWT auth; org member with access to the stack.
+func (h *Handler) ListOutputs(c echo.Context) error {
+	stackID := c.Param("id")
+	orgID := c.Get("orgID").(string)
+	ctx := c.Request().Context()
+
+	var exists bool
+	if err := h.pool.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM stacks WHERE id = $1 AND org_id = $2)
+	`, stackID, orgID).Scan(&exists); err != nil || !exists {
+		return echo.NewHTTPError(http.StatusNotFound, "stack not found")
+	}
+
+	if err := requireStackRead(c, h.pool, stackID, orgID); err != nil {
+		return err
+	}
+
+	data, err := h.reader.Read(ctx, stackID)
+	if errors.Is(err, statebackend.ErrStateMissing) {
+		return echo.NewHTTPError(http.StatusConflict, err.Error())
+	}
+	if err != nil {
+		slog.Error("state: list outputs read failed", "stack_id", stackID, "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to read state")
+	}
+	if data == nil {
+		return c.JSON(http.StatusOK, []StateOutput{})
+	}
+
+	out, err := extractOutputs(data)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to parse state")
+	}
+	return c.JSON(http.StatusOK, out)
+}
+
+// GetResource returns one resource from the current state as JSON: every
+// instance with its attributes. Attributes Terraform marked sensitive are
+// replaced with "(sensitive)" and the provider-private blob is dropped. Values
+// a provider did not mark sensitive are returned as stored.
+// GET /api/v1/stacks/:id/state/resource?address=<address>[&mode=managed|data]
+// — JWT auth; org member with access to the stack.
+func (h *Handler) GetResource(c echo.Context) error {
+	stackID := c.Param("id")
+	orgID := c.Get("orgID").(string)
+	ctx := c.Request().Context()
+
+	address := c.QueryParam("address")
+	if address == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "address is required")
+	}
+
+	var exists bool
+	if err := h.pool.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM stacks WHERE id = $1 AND org_id = $2)
+	`, stackID, orgID).Scan(&exists); err != nil || !exists {
+		return echo.NewHTTPError(http.StatusNotFound, "stack not found")
+	}
+
+	if err := requireStackRead(c, h.pool, stackID, orgID); err != nil {
+		return err
+	}
+
+	data, err := h.reader.Read(ctx, stackID)
+	if errors.Is(err, statebackend.ErrStateMissing) {
+		return echo.NewHTTPError(http.StatusConflict, err.Error())
+	}
+	if err != nil {
+		slog.Error("state: get resource read failed", "stack_id", stackID, "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to read state")
+	}
+	if data == nil {
+		return echo.NewHTTPError(http.StatusNotFound, "resource not found")
+	}
+
+	res, err := findResource(data, address, c.QueryParam("mode"))
+	if errors.Is(err, errResourceNotFound) {
+		return echo.NewHTTPError(http.StatusNotFound, "resource not found")
+	}
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to parse state")
+	}
+	return c.JSON(http.StatusOK, res)
+}
+
+// requireStackRole is requireStackRead restricted to the listed stack roles.
+// Service-account tokens (saRole) are checked against the same list.
+func requireStackRole(c echo.Context, pool *pgxpool.Pool, stackID, orgID string, allowed ...string) error {
+	role, _ := c.Get("saRole").(string)
+	if role == "" {
+		userID, _ := c.Get("userID").(string)
+		var err error
+		role, err = access.StackRole(c.Request().Context(), pool, stackID, userID, orgID)
+		if err != nil || role == "" {
+			return echo.NewHTTPError(http.StatusNotFound, "stack not found")
+		}
+	}
+	for _, a := range allowed {
+		if role == a {
+			return nil
+		}
+	}
+	return echo.NewHTTPError(http.StatusForbidden, "requires stack role: "+strings.Join(allowed, " or "))
+}
+
+// GET /api/v1/stacks/:id/state/resource/live?address=<address>[&mode=][&index=]
+// Fetches the resource from AWS (Cloud Control GetResource) using the stack's
+// AWS credentials. Requires stack role admin or approver, because it makes
+// calls with the stack's credentials.
+func (h *Handler) GetLiveResource(c echo.Context) error {
+	stackID := c.Param("id")
+	orgID := c.Get("orgID").(string)
+	ctx := c.Request().Context()
+
+	address := c.QueryParam("address")
+	if address == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "address is required")
+	}
+
+	var exists bool
+	if err := h.pool.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM stacks WHERE id = $1 AND org_id = $2)
+	`, stackID, orgID).Scan(&exists); err != nil || !exists {
+		return echo.NewHTTPError(http.StatusNotFound, "stack not found")
+	}
+	if err := requireStackRole(c, h.pool, stackID, orgID, "admin", "approver"); err != nil {
+		return err
+	}
+
+	data, err := h.reader.Read(ctx, stackID)
+	if errors.Is(err, statebackend.ErrStateMissing) {
+		return echo.NewHTTPError(http.StatusConflict, err.Error())
+	}
+	if err != nil {
+		slog.Error("state: live resource read failed", "stack_id", stackID, "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to read state")
+	}
+	if data == nil {
+		return echo.NewHTTPError(http.StatusNotFound, "resource not found")
+	}
+
+	rtype, id, err := resourceIdentity(data, address, c.QueryParam("mode"), c.QueryParam("index"))
+	switch {
+	case errors.Is(err, errResourceNotFound):
+		return echo.NewHTTPError(http.StatusNotFound, "resource not found")
+	case errors.Is(err, errLiveNoIdentifier):
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, err.Error())
+	case err != nil:
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to parse state")
+	}
+	cfnType, ok := cloudControlTypes[rtype]
+	if !ok {
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, errLiveUnsupportedType.Error()+": "+rtype)
+	}
+
+	// Same sources and precedence a run gets: external secret store, then
+	// variable sets, then the stack's own env vars (last wins).
+	storeEnv, err := secretstore.LoadForStack(ctx, h.pool, h.vault, stackID)
+	if err != nil {
+		slog.Warn("state: live resource: external secret store unavailable", "stack_id", stackID, "err", err)
+	}
+	varSetEnv, err := varsets.LoadForStack(ctx, h.pool, h.vault, stackID)
+	if err != nil {
+		slog.Warn("state: live resource: variable sets unavailable", "stack_id", stackID, "err", err)
+	}
+	builtinEnv, err := envvars.LoadForStack(ctx, h.pool, h.vault, stackID)
+	if err != nil {
+		slog.Error("state: live resource env load failed", "stack_id", stackID, "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to load stack credentials")
+	}
+	env := append(append(storeEnv, varSetEnv...), builtinEnv...)
+	creds, region, err := awsFromEnv(env)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, err.Error())
+	}
+
+	fetch := h.liveFetch
+	if fetch == nil {
+		fetch = cloudControlGet
+	}
+	props, err := fetch(ctx, creds, region, cfnType, id)
+	var apiErr *awsAPIError
+	switch {
+	case errors.As(err, &apiErr) && apiErr.Code == "ResourceNotFoundException":
+		return echo.NewHTTPError(http.StatusNotFound, "AWS reports the resource does not exist: "+id)
+	case errors.As(err, &apiErr):
+		slog.Warn("state: live resource AWS error", "stack_id", stackID, "type", cfnType, "code", apiErr.Code)
+		return echo.NewHTTPError(http.StatusBadGateway, "AWS: "+apiErr.Error())
+	case err != nil:
+		slog.Error("state: live resource fetch failed", "stack_id", stackID, "type", cfnType, "err", err)
+		return echo.NewHTTPError(http.StatusBadGateway, "failed to reach AWS")
+	}
+	return c.JSONBlob(http.StatusOK, props)
 }
 
 // POST /api/v1/state/:stackID — update state (caller must hold the lock)
@@ -433,6 +660,10 @@ func (h *Handler) ListVersions(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusNotFound, "stack not found")
 	}
 
+	if err := requireStackRead(c, h.pool, stackID, orgID); err != nil {
+		return err
+	}
+
 	rows, err := h.pool.Query(ctx, `
 		SELECT id, run_id, serial, resource_count, created_at
 		FROM state_versions
@@ -469,6 +700,10 @@ func (h *Handler) GetVersionDiff(c echo.Context) error {
 		SELECT EXISTS(SELECT 1 FROM stacks WHERE id = $1 AND org_id = $2)
 	`, stackID, orgID).Scan(&exists); err != nil || !exists {
 		return echo.NewHTTPError(http.StatusNotFound, "stack not found")
+	}
+
+	if err := requireStackRead(c, h.pool, stackID, orgID); err != nil {
+		return err
 	}
 
 	// Load the target version.

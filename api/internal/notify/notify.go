@@ -319,6 +319,47 @@ func (n *Notifier) PlanComplete(ctx context.Context, runID string) {
 	outgoing.Dispatch(ctx, n.pool, n.vault, runID, "plan_complete", n.baseURL)
 }
 
+// runFinishedStatus maps a terminal run to the commit status it reports.
+// Apply runs report success or failure. A proposed (PR) run reports only
+// failure here; its success status is posted by PlanComplete.
+func runFinishedStatus(runType string, success bool) (state, desc string, ok bool) {
+	switch runType {
+	case "apply":
+		if success {
+			return "success", "Apply succeeded", true
+		}
+		return "failure", "Apply failed", true
+	case "proposed":
+		if !success {
+			return "failure", "Plan failed", true
+		}
+	}
+	return "", "", false
+}
+
+// RunStarted is called when a run begins planning. For a proposed (PR) run it
+// sets the commit status to pending, so a branch protection rule that requires
+// the "crucible" status holds the PR until the plan finishes.
+func (n *Notifier) RunStarted(ctx context.Context, runID string) {
+	d, err := n.load(ctx, runID)
+	if err != nil {
+		slog.Warn("notify: failed to load run data", "run_id", runID, "err", err)
+		return
+	}
+	if d.runType != "proposed" || d.commitSHA == "" {
+		return
+	}
+	vcsToken := n.effectiveVCSToken(ctx, d)
+	if vcsToken == "" {
+		return
+	}
+	owner, repo, provider := parseRepo(d.repoURL, d.vcsProvider, d.vcsBaseURL)
+	if owner == "" {
+		return
+	}
+	n.setCommitStatus(ctx, provider, d.vcsBaseURL, owner, repo, d.commitSHA, "pending", "Plan running", vcsToken, d.vcsUsername, runID)
+}
+
 // RunFinished is called when a run reaches a terminal status (finished or failed).
 func (n *Notifier) RunFinished(ctx context.Context, runID string, success bool) {
 	d, err := n.load(ctx, runID)
@@ -328,13 +369,9 @@ func (n *Notifier) RunFinished(ctx context.Context, runID string, success bool) 
 	}
 
 	vcsToken := n.effectiveVCSToken(ctx, d)
-	if vcsToken != "" && d.commitSHA != "" && d.runType == "apply" {
+	if state, desc, ok := runFinishedStatus(d.runType, success); ok && vcsToken != "" && d.commitSHA != "" {
 		owner, repo, provider := parseRepo(d.repoURL, d.vcsProvider, d.vcsBaseURL)
 		if owner != "" {
-			state, desc := "success", "Apply succeeded"
-			if !success {
-				state, desc = "failure", "Apply failed"
-			}
 			n.setCommitStatus(ctx, provider, d.vcsBaseURL, owner, repo, d.commitSHA, state, desc, vcsToken, d.vcsUsername, runID)
 		}
 	}
@@ -970,8 +1007,11 @@ func adoBasicAuth(pat string) string {
 
 // adoState maps generic state strings to ADO commit status states.
 func adoState(state string) string {
-	if state == "success" {
+	switch state {
+	case "success":
 		return "succeeded"
+	case "pending":
+		return "pending"
 	}
 	return "failed"
 }

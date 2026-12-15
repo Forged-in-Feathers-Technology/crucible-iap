@@ -39,19 +39,23 @@ validate_tool_version() {
 }
 validate_tool_version
 
-# ── Pulumi needs its own state backend ───────────────────────────────────────
-# Crucible no longer stores Pulumi state for you and no run holds an object-store
-# credential. A missing backend must stop the run before anything else happens:
-# starting from an empty local stack could recreate or orphan real infrastructure.
-require_pulumi_backend() {
+# ── Choose the Pulumi state backend ──────────────────────────────────────────
+# Without PULUMI_BACKEND_URL, Crucible holds the state and this run reaches it
+# with its own job token. Nothing falls back: if the API is unavailable or
+# refuses, the run stops. This must happen before any Pulumi command.
+PULUMI_STATE_MODE=external
+configure_pulumi_backend() {
     local url="${PULUMI_BACKEND_URL:-}"
     # Whitespace-only counts as unset.
-    if [[ -z "${url//[[:space:]]/}" ]]; then
-        fail "PULUMI_BACKEND_URL is not set: Crucible no longer stores Pulumi state for you. Set PULUMI_BACKEND_URL (and the credentials it needs) as a stack env var; to move existing state see https://github.com/Forged-in-Feathers-Technology/crucible-iap/blob/main/docs/operator-guide.md#move-pulumi-state-out-of-minio"
-    fi
-    return 0
+    if [[ -n "${url//[[:space:]]/}" ]]; then return 0; fi
+    PULUMI_STATE_MODE=managed
+    export PULUMI_BACKEND_URL="${CRUCIBLE_API_URL%/}/api/v1/pulumi"
+    export PULUMI_ACCESS_TOKEN="${CRUCIBLE_JOB_TOKEN}"
+    export PULUMI_FALLBACK_TO_STATE_SECRETS_MANAGER=true
+    # Either would stop checkpoints from reaching Crucible.
+    unset PULUMI_SKIP_CHECKPOINTS PULUMI_API
 }
-if [[ "${CRUCIBLE_TOOL}" == "pulumi" ]]; then require_pulumi_backend; fi
+if [[ "${CRUCIBLE_TOOL}" == "pulumi" ]]; then configure_pulumi_backend; fi
 
 API_HEADERS=(
     -H "Authorization: Bearer ${CRUCIBLE_JOB_TOKEN}"
@@ -60,12 +64,15 @@ API_HEADERS=(
 
 # ── Helper: report intermediate status ───────────────────────────────────────
 report_status() {
-    local status="$1"
+    local status="$1" required="${2:-false}"
     log "reporting status: ${status}"
     curl -sf -X POST "${CRUCIBLE_API_URL}/api/v1/internal/runs/${CRUCIBLE_RUN_ID}/status" \
         "${API_HEADERS[@]}" \
         -d "{\"status\":\"${status}\"}" \
-        || log "warn: failed to report status ${status}"
+        || {
+            log "warn: failed to report status ${status}"
+            [[ "${required}" != true ]]
+        }
 }
 
 # ── Helper: upload plan artifact ─────────────────────────────────────────────
@@ -784,48 +791,73 @@ run_pulumi() {
     # language plugins and credentials without hitting the read-only rootfs.
     export PULUMI_HOME=/workspace/.pulumi
     export PULUMI_SKIP_UPDATE_CHECK=1
+    # HOME is not writable for the runner user, and language installs need a cache.
+    export npm_config_cache="${npm_config_cache:-/workspace/.npm}"
+    export PIP_CACHE_DIR="${PIP_CACHE_DIR:-/workspace/.cache/pip}"
 
-    log "backend: ${PULUMI_BACKEND_URL} (from PULUMI_BACKEND_URL stack env var)"
+    # The URL may carry credentials, so only the mode is logged.
+    local init_args=()
+    if [[ "${PULUMI_STATE_MODE}" == "managed" ]]; then
+        log "state backend: held by Crucible"
+        init_args=(--secrets-provider passphrase)
+    else
+        log "state backend: external (from the PULUMI_BACKEND_URL stack env var)"
+    fi
 
     # Install language plugins and program dependencies (npm install, pip install, etc.)
     log "installing dependencies"
     pulumi install --non-interactive 2>&1 \
         || log "warn: pulumi install had warnings — continuing"
 
-    # Select the stack; create it on first run.
-    pulumi stack select "${stack}" --non-interactive 2>/dev/null \
-        || pulumi stack init "${stack}" --non-interactive
+    case "${CRUCIBLE_RUN_TYPE}" in
+        destroy|apply-destroy)
+            # A destroy must use an existing stack.
+            pulumi stack select "${stack}" --non-interactive || fail "cannot load Pulumi stack for destroy"
+            ;;
+        apply|proposed|tracked)
+            pulumi stack select "${stack}" --non-interactive 2>/dev/null \
+                || pulumi stack init "${stack}" --non-interactive ${init_args[@]+"${init_args[@]}"} \
+                || fail "cannot load or create the Pulumi stack"
+            ;;
+        *)
+            fail "unsupported Pulumi run type: ${CRUCIBLE_RUN_TYPE}"
+            ;;
+    esac
     log "stack: ${stack}"
 
     case "${CRUCIBLE_RUN_TYPE}" in
-        apply)
-            # Second phase: confirmed run re-enqueues with run_type=apply.
-            log "applying: ${stack}"
-            report_status "applying"
+        apply|apply-destroy)
+            local action="up" require_status=false
+            if [[ "${CRUCIBLE_RUN_TYPE}" == "apply-destroy" ]]; then
+                action="destroy"
+                require_status=true
+            fi
+            log "applying Pulumi ${action}: ${stack}"
+            report_status "applying" "${require_status}" || fail "cannot confirm Pulumi destroy is active"
             # Download the saved preview text for audit (best-effort).
             curl -sf "${CRUCIBLE_API_URL}/api/v1/internal/runs/${CRUCIBLE_RUN_ID}/plan" \
                 -H "Authorization: Bearer ${CRUCIBLE_JOB_TOKEN}" \
                 -o /workspace/pulumi_preview.txt \
                 || log "warn: could not retrieve preview artifact (non-fatal)"
-            pulumi up --yes --non-interactive --stack "${stack}" 2>&1
+            pulumi "${action}" --yes --non-interactive --stack "${stack}" 2>&1
             ;;
 
         destroy)
             log "running destroy preview: ${stack}"
             report_status "planning"
-            pulumi preview --destroy --diff --non-interactive --stack "${stack}" \
+            pulumi destroy --preview-only --diff --non-interactive --stack "${stack}" \
                 2>&1 | tee /workspace/pulumi_preview.txt || {
                 upload_plan /workspace/pulumi_preview.txt
                 fail "pulumi destroy preview failed"
             }
             upload_plan /workspace/pulumi_preview.txt
-            pulumi preview --destroy --json --non-interactive --stack "${stack}" \
+            pulumi destroy --preview-only --json --non-interactive --stack "${stack}" \
                 > /workspace/pulumi_preview.json 2>/dev/null || true
             report_pulumi_summary /workspace/pulumi_preview.json
             log "destroy preview complete — awaiting confirmation"
             ;;
 
-        proposed|tracked|*)
+        proposed|tracked)
             # Plan phase: run preview, capture text diff + JSON summary.
             log "running preview: ${stack}"
             report_status "planning"

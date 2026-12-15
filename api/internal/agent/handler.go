@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,9 +22,12 @@ import (
 	"github.com/ponack/crucible-iap/internal/githubapp"
 	"github.com/ponack/crucible-iap/internal/notify"
 	"github.com/ponack/crucible-iap/internal/policy"
+	"github.com/ponack/crucible-iap/internal/pulumistate"
 	"github.com/ponack/crucible-iap/internal/queue"
+	"github.com/ponack/crucible-iap/internal/runner"
 	"github.com/ponack/crucible-iap/internal/runs"
 	"github.com/ponack/crucible-iap/internal/secretstore"
+	"github.com/ponack/crucible-iap/internal/settings"
 	"github.com/ponack/crucible-iap/internal/storage"
 	"github.com/ponack/crucible-iap/internal/vault"
 	"github.com/ponack/crucible-iap/internal/varsets"
@@ -92,6 +96,8 @@ type JobSpec struct {
 	VCSToken    string   `json:"vcs_token,omitempty"`
 	JobToken    string   `json:"job_token"` // short-lived JWT for /internal callbacks
 	APIURL      string   `json:"api_url"`
+	// ManagedPulumi asks the agent to require a runner that can use it.
+	ManagedPulumi bool `json:"managed_pulumi,omitempty"`
 }
 
 // Claim finds the oldest queued (or confirmed) run assigned to this pool and
@@ -115,18 +121,18 @@ func (h *Handler) Claim(c echo.Context) error {
 
 	var cr claimRow
 	err := h.pool.QueryRow(ctx, `
-		UPDATE runs SET status = 'preparing',
-		    started_at = CASE WHEN started_at IS NULL THEN now() ELSE started_at END
-		WHERE id = (
-		    SELECT r.id FROM runs r
-		    WHERE r.worker_pool_id = $1
-		      AND r.status IN ('queued', 'confirmed')
-		      AND r.status NOT IN ('canceled', 'failed', 'finished', 'discarded')
-		    ORDER BY r.queued_at ASC
+		WITH next_run AS (
+		    SELECT id, status FROM runs
+		    WHERE worker_pool_id = $1 AND status IN ('queued', 'confirmed')
+		    ORDER BY queued_at ASC
 		    FOR UPDATE SKIP LOCKED
 		    LIMIT 1
 		)
-		RETURNING id, stack_id, type, status, var_overrides
+		UPDATE runs AS r
+		SET status = 'preparing', started_at = COALESCE(r.started_at, now())
+		FROM next_run
+		WHERE r.id = next_run.id
+		RETURNING r.id, r.stack_id, r.type, next_run.status, r.var_overrides
 	`, poolID).Scan(&cr.runID, &cr.stackID, &cr.runType, &cr.status, &cr.varOverrides)
 	if err != nil {
 		return c.NoContent(http.StatusNoContent) // nothing to do
@@ -145,16 +151,34 @@ func (h *Handler) Claim(c echo.Context) error {
 		return fmt.Errorf("load stack: %w", err)
 	}
 
-	jobToken, err := h.issueJobToken(cr.runID, cr.stackID)
+	execType := runner.ExecutionRunType(cr.tool, runType, cr.runType)
+	phase := runner.JobPhase(execType)
+	vcsToken, env, sources := h.loadEnv(ctx, orgID, cr.stackID, cr.runID, apiURL)
+	env = append(env, cr.varOverrides...)
+	sources = append(sources, pulumistate.EnvSource{Env: cr.varOverrides})
+
+	expires := jobExpiry(h.runnerJobTimeout(ctx))
+	managed, err := h.authorizeBackend(ctx, cr.tool, pulumistate.Dispatch{
+		StackID: cr.stackID, RunID: cr.runID, Phase: phase, Expires: expires,
+	}, sources)
 	if err != nil {
+		h.refuse(ctx, orgID, cr.runID, err)
+		return c.NoContent(http.StatusNoContent)
+	}
+	jobToken, err := h.issueJobToken(cr.runID, cr.stackID, phase, expires, managed)
+	if err != nil {
+		h.finishDispatch(ctx, cr.runID) // nothing was handed out
 		return fmt.Errorf("issue job token: %w", err)
 	}
 
-	vcsToken, env := h.loadEnv(ctx, orgID, cr.stackID, cr.runID, apiURL)
-	env = append(env, cr.varOverrides...)
-
 	// Heartbeat the pool so last_seen_at stays fresh.
 	_, _ = h.pool.Exec(ctx, `UPDATE worker_pools SET last_seen_at = now() WHERE id = $1`, poolID)
+
+	// Filtered here because older agents pass the environment through as is.
+	varOverrides := cr.varOverrides
+	if managed {
+		env, varOverrides = runner.ManagedPulumiEnv(env), runner.ManagedPulumiEnv(varOverrides)
+	}
 
 	return c.JSON(http.StatusOK, JobSpec{
 		RunID:        cr.runID,
@@ -164,13 +188,15 @@ func (h *Handler) Claim(c echo.Context) error {
 		RepoURL:      cr.repoURL,
 		RepoBranch:   cr.repoBranch,
 		ProjectRoot:  cr.projectRoot,
-		RunType:      runType,
+		RunType:      execType,
 		AutoApply:    cr.autoApply,
-		VarOverrides: cr.varOverrides,
+		VarOverrides: varOverrides,
 		Env:          env,
 		VCSToken:     vcsToken,
 		JobToken:     jobToken,
 		APIURL:       apiURL,
+
+		ManagedPulumi: managed,
 	})
 }
 
@@ -225,14 +251,17 @@ func (h *Handler) Finish(c echo.Context) error {
 	ctx := c.Request().Context()
 
 	var req struct {
-		Success  bool   `json:"success"`
-		ErrorMsg string `json:"error,omitempty"`
+		Success          bool   `json:"success"`
+		ErrorMsg         string `json:"error,omitempty"`
+		ContainerStopped bool   `json:"container_stopped,omitempty"`
+		JobToken         string `json:"job_token,omitempty"`
 	}
 	if err := c.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
+	released := req.ContainerStopped && h.confirmStopped(ctx, poolID, runID, req.JobToken)
 
-	// Load the run — verify it belongs to this pool and is in a claimable state.
+	// Verify the run belongs to this pool and is still executing.
 	var stackID, orgID, runType string
 	var autoApply bool
 	var varOverrides []string
@@ -242,10 +271,13 @@ func (h *Handler) Finish(c echo.Context) error {
 		       s.tool, COALESCE(s.tool_version,''), COALESCE(s.runner_image,''), s.repo_url, s.repo_branch, s.project_root
 		FROM runs r JOIN stacks s ON s.id = r.stack_id
 		WHERE r.id = $1 AND r.worker_pool_id = $2
-		  AND r.status = 'preparing'
+		  AND r.status IN ('preparing', 'planning', 'applying')
 	`, runID, poolID).Scan(&stackID, &orgID, &runType, &autoApply, &varOverrides,
 		&tool, &toolVersion, &runnerImage, &repoURL, &repoBranch, &projectRoot); err != nil {
-		return echo.NewHTTPError(http.StatusNotFound, "run not found or not in preparing state")
+		if released { // a late report for a run that already ended
+			return c.NoContent(http.StatusNoContent)
+		}
+		return echo.NewHTTPError(http.StatusNotFound, "run not found or not executing")
 	}
 
 	// Determine effective run type — if run.status was 'confirmed' before claim, it's apply.
@@ -283,7 +315,7 @@ func (h *Handler) Finish(c echo.Context) error {
 	return c.NoContent(http.StatusNoContent)
 }
 
-func (h *Handler) loadEnv(ctx context.Context, orgID, stackID, runID, apiURL string) (vcsToken string, env []string) {
+func (h *Handler) loadEnv(ctx context.Context, orgID, stackID, runID, apiURL string) (vcsToken string, env []string, sources []pulumistate.EnvSource) {
 	log := slog.With("run_id", runID)
 	vcsToken, err := secretstore.LoadVCSToken(ctx, h.pool, h.vault, stackID)
 	if err != nil {
@@ -298,25 +330,110 @@ func (h *Handler) loadEnv(ctx context.Context, orgID, stackID, runID, apiURL str
 	if err != nil {
 		log.Warn("agent: failed to load external secret store", "err", err)
 	}
+	sources = append(sources, pulumistate.EnvSource{Env: storeEnv, Err: err})
 	varSetEnv, err := varsets.LoadForStack(ctx, h.pool, h.vault, stackID)
 	if err != nil {
 		log.Warn("agent: failed to load variable sets", "err", err)
 	}
+	sources = append(sources, pulumistate.EnvSource{Env: varSetEnv, Err: err})
 	builtinEnv, err := envvars.LoadForStack(ctx, h.pool, h.vault, stackID)
 	if err != nil {
 		log.Warn("agent: failed to load stack env vars", "err", err)
 	}
-	return vcsToken, append(append(storeEnv, varSetEnv...), builtinEnv...)
+	sources = append(sources, pulumistate.EnvSource{Env: builtinEnv, Err: err})
+	return vcsToken, append(append(storeEnv, varSetEnv...), builtinEnv...), sources
 }
 
-func (h *Handler) issueJobToken(runID, stackID string) (string, error) {
+func (h *Handler) runnerJobTimeout(ctx context.Context) int {
+	sysSettings, err := settings.Load(ctx, h.pool, h.cfg)
+	if err != nil {
+		slog.Warn("agent: failed to load system settings, using configured job timeout", "err", err)
+		return h.cfg.RunnerJobTimeoutMinutes
+	}
+	return sysSettings.RunnerJobTimeoutMins
+}
+
+// jobExpiry is when the job credential lapses, at the precision a token keeps.
+func jobExpiry(timeoutMins int) time.Time {
+	return time.Now().Add(time.Duration(timeoutMins+5) * time.Minute).Truncate(time.Second)
+}
+
+func (h *Handler) authorizeBackend(ctx context.Context, tool string, d pulumistate.Dispatch,
+	sources []pulumistate.EnvSource) (bool, error) {
+	if tool != "pulumi" {
+		return false, nil
+	}
+	selection, err := pulumistate.Select(sources...)
+	if err != nil {
+		return false, err
+	}
+	d.Selection = selection
+	return pulumistate.PrepareDispatch(ctx, h.pool, d)
+}
+
+// refuse ends a claimed run that may not start, so it is not stranded in
+// preparing, and leaves the reason in its log.
+func (h *Handler) refuse(ctx context.Context, orgID, runID string, cause error) {
+	if h.storage != nil {
+		if err := h.storage.PutLog(ctx, runID, []byte("[crucible] run not started: "+cause.Error()+"\n")); err != nil {
+			slog.Warn("agent: failed to persist run log", "run_id", runID, "err", err)
+		}
+	}
+	if err := pulumistate.MarkRefused(ctx, h.pool, runID); err != nil {
+		slog.Warn("agent: failed to mark the refused run", "run_id", runID, "err", err)
+	}
+	_ = h.finalizer.Fail(ctx, orgID, runID, cause) // returns cause once recorded
+	_, _ = h.pool.Exec(ctx, "SELECT pg_notify($1, $2)", "run_log_"+strings.ReplaceAll(runID, "-", ""), "[DONE]")
+}
+
+func (h *Handler) finishDispatch(ctx context.Context, runID string) {
+	if err := pulumistate.FinishDispatch(ctx, h.pool, runID); err != nil {
+		slog.Warn("agent: failed to release the Pulumi apply reservation", "run_id", runID, "err", err)
+	}
+}
+
+// confirmStopped releases an external apply's reservation when the pool that
+// ran it reports, with the job's own credential, that the container stopped.
+// The credential may have expired, or the run been canceled, by then.
+func (h *Handler) confirmStopped(ctx context.Context, poolID, runID, raw string) bool {
+	claims := jwt.MapClaims{}
+	_, err := jwt.NewParser(jwt.WithValidMethods([]string{"HS256"}), jwt.WithoutClaimsValidation()).
+		ParseWithClaims(raw, claims, func(*jwt.Token) (any, error) { return []byte(h.cfg.SecretKey), nil })
+	if err != nil {
+		return false
+	}
+	exp, err := claims.GetExpirationTime()
+	aud, audErr := claims.GetAudience()
+	if err != nil || exp == nil || audErr != nil || !slices.Contains(aud, "runner") ||
+		claims["run_id"] != runID || claims["phase"] != "apply" {
+		return false
+	}
+	stackID, _ := claims["stack_id"].(string)
+	tag, err := h.pool.Exec(ctx, `
+		UPDATE runs SET pulumi_dispatch_finished_at = clock_timestamp()
+		WHERE id = $1 AND stack_id::text = $2 AND worker_pool_id = $3 AND pulumi_dispatch_finished_at IS NULL
+		  AND pulumi_dispatch_expires_at = to_timestamp($4)
+	`, runID, stackID, poolID, exp.Unix())
+	if err != nil {
+		slog.Warn("agent: failed to record the stop report", "run_id", runID, "err", err)
+		return false
+	}
+	return tag.RowsAffected() == 1
+}
+
+func (h *Handler) issueJobToken(runID, stackID, phase string, expires time.Time, managed bool) (string, error) {
+	now := time.Now()
 	claims := jwt.MapClaims{
 		"run_id":   runID,
 		"stack_id": stackID,
 		"iss":      "crucible",
 		"aud":      []string{"runner"},
-		"iat":      time.Now().Unix(),
-		"exp":      time.Now().Add(time.Duration(h.cfg.RunnerJobTimeoutMinutes+5) * time.Minute).Unix(),
+		"phase":    phase,
+		"iat":      now.Unix(),
+		"exp":      expires.Unix(),
+	}
+	if managed {
+		claims["pulumi_managed"] = true
 	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(h.cfg.SecretKey))
 }

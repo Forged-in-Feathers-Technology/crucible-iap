@@ -1,69 +1,78 @@
 #!/usr/bin/env bash
-# Tests require_pulumi_backend() from runner/entrypoint.sh (SEC-03, D-01).
+# Tests how runner/entrypoint.sh chooses the Pulumi state backend.
 # Run from the repo root: bash runner/tests/pulumi_backend_test.sh
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 entry="${root}/runner/entrypoint.sh"
 
-# Load only the function under test, with stub log/fail.
 log()  { echo "[log] $*"; }
 fail() { echo "[fail] $*"; exit 1; }
-eval "$(sed -n '/^require_pulumi_backend() {/,/^}/p' "${entry}")"
-declare -F require_pulumi_backend >/dev/null || { echo "FAIL: require_pulumi_backend not found in entrypoint.sh"; exit 1; }
+eval "$(sed -n '/^configure_pulumi_backend() {/,/^}/p' "${entry}")"
+eval "$(sed -n '/^run_pulumi() {/,/^}/p' "${entry}")"
+declare -F configure_pulumi_backend run_pulumi >/dev/null || { echo "FAIL: functions not found in entrypoint.sh"; exit 1; }
 
 failures=0
-# assert_case <name> <got-exit> <want-exit> <want-output-substring> <output>
-assert_case() {
-    local name="$1" rc="$2" want_rc="$3" want_out="$4" out="$5"
-    if [[ "${rc}" -ne "${want_rc}" ]]; then
-        echo "FAIL ${name}: exit ${rc}, want ${want_rc}: ${out}"
-        failures=$((failures + 1))
-    elif [[ "${out}" != *"${want_out}"* ]]; then
-        echo "FAIL ${name}: output lacks '${want_out}': ${out}"
-        failures=$((failures + 1))
-    else
-        echo "ok   ${name}"
-    fi
+check() {
+    if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; failures=$((failures + 1)); fi
 }
 
-# run_case <name> <set|unset> <value> <want-exit> <want-output-substring>
-run_case() {
-    local name="$1" mode="$2" value="$3" want_rc="$4" want_out="$5" out rc=0
-    out="$(
-        if [[ "${mode}" == "set" ]]; then export PULUMI_BACKEND_URL="${value}"; else unset PULUMI_BACKEND_URL; fi
-        require_pulumi_backend 2>&1
-    )" || rc=$?
-    assert_case "${name}" "${rc}" "${want_rc}" "${want_out}" "${out}"
-    LAST_OUT="${out}"
+export CRUCIBLE_API_URL=http://api:8080/ CRUCIBLE_JOB_TOKEN=job-token
+
+# configured <value|--unset>: print the environment the Pulumi CLI would get.
+configured() {
+    (
+        export PULUMI_ACCESS_TOKEN=user-token PULUMI_SKIP_CHECKPOINTS=true PULUMI_API=http://elsewhere
+        unset PULUMI_FALLBACK_TO_STATE_SECRETS_MANAGER
+        if [[ "$1" == "--unset" ]]; then unset PULUMI_BACKEND_URL; else export PULUMI_BACKEND_URL="$1"; fi
+        PULUMI_STATE_MODE=external
+        configure_pulumi_backend
+        printf 'mode=%s url=%s token=%s fallback=%s skip=%s api=%s\n' "${PULUMI_STATE_MODE}" \
+            "${PULUMI_BACKEND_URL}" "${PULUMI_ACCESS_TOKEN}" "${PULUMI_FALLBACK_TO_STATE_SECRETS_MANAGER:-}" \
+            "${PULUMI_SKIP_CHECKPOINTS:-}" "${PULUMI_API:-}"
+    )
 }
+managed='mode=managed url=http://api:8080/api/v1/pulumi token=job-token fallback=true skip= api='
+for value in --unset "" "   " $'\t\n '; do
+    check "managed for $(printf '%q' "${value}")" '[[ "$(configured "${value}")" == "${managed}" ]]'
+done
+external='mode=external url=s3://bucket?region=x token=user-token fallback= skip=true api=http://elsewhere'
+check "external backend keeps the stack's settings" '[[ "$(configured "s3://bucket?region=x")" == "${external}" ]]'
 
-run_case "unset fails"            unset ""                         1 "PULUMI_BACKEND_URL is not set"
-run_case "unset links the guide"  unset ""                         1 "operator-guide.md#move-pulumi-state-out-of-minio"
-lines="$(printf '%s\n' "${LAST_OUT}" | wc -l)"
-[[ "${lines}" -eq 1 ]] || { echo "FAIL message is ${lines} lines, want 1"; failures=$((failures + 1)); }
-run_case "empty fails"            set   ""                         1 "PULUMI_BACKEND_URL is not set"
-run_case "whitespace fails"       set   "   "                      1 "PULUMI_BACKEND_URL is not set"
-run_case "tab and newline fail"   set   $'\t\n '                   1 "PULUMI_BACKEND_URL is not set"
-run_case "s3 url passes"          set   "s3://bucket?region=x"     0 ""
-run_case "https url passes"       set   "https://api.pulumi.com"   0 ""
+calls="$(mktemp)"
+trap 'rm -f -- "$calls"' EXIT
+curl() { :; }
+upload_plan() { :; }
+report_pulumi_summary() { :; }
+report_status() { :; }
+# A refused select and init must stop the run without trying another backend.
+pulumi() {
+    echo "$*" >> "$calls"
+    [[ "$1" != stack ]]
+}
+export CRUCIBLE_STACK_ID=fixture CRUCIBLE_RUN_ID=fixture
 
-# File-level guards: no object-store variable or AWS key export, and the check
-# runs before the first git clone.
-if grep -nE 'CRUCIBLE_MINIO|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY' "${entry}"; then
-    echo "FAIL entrypoint still references object-store credentials"
-    failures=$((failures + 1))
-else
-    echo "ok   entrypoint has no object-store variable"
-fi
-call_line="$(grep -nE '^if \[\[ "\$\{CRUCIBLE_TOOL\}" == "pulumi" \]\]; then require_pulumi_backend; fi$' "${entry}" | head -1 | cut -d: -f1)"
+# run <mode> <passphrase>
+run() {
+    : > "$calls"
+    ( PULUMI_STATE_MODE="$1" PULUMI_CONFIG_PASSPHRASE="$2" PULUMI_BACKEND_URL=s3://secret-bucket
+      CRUCIBLE_RUN_TYPE=tracked; run_pulumi ) 2>&1
+}
+rc=0; out="$(run managed "")" || rc=$?
+check "passphrase is required" '[[ $rc -ne 0 && "$out" == *PULUMI_CONFIG_PASSPHRASE* && "$(cat "$calls")" == version ]]'
+rc=0; out="$(run managed p)" || rc=$?
+check "managed refusal stops the run" '[[ $rc -ne 0 ]] && ! grep -qE "^(preview|up|login)" "$calls"'
+check "managed init uses the passphrase provider" 'grep -qx "stack init crucible-fixture --non-interactive --secrets-provider passphrase" "$calls"'
+check "backend URL is not logged" '[[ "$out" != *secret-bucket* ]]'
+rc=0; out="$(run external p)" || rc=$?
+check "external init keeps its own secrets provider" 'grep -qx "stack init crucible-fixture --non-interactive" "$calls"'
+
+# No object-store credential may return, and the backend is chosen before the clone.
+check "entrypoint has no object-store variable" \
+    '! grep -nE "CRUCIBLE_MINIO|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY" "${entry}"'
+call_line="$(grep -nE '^if \[\[ "\$\{CRUCIBLE_TOOL\}" == "pulumi" \]\]; then configure_pulumi_backend; fi$' "${entry}" | head -1 | cut -d: -f1)"
 clone_line="$(grep -n 'git clone' "${entry}" | head -1 | cut -d: -f1)"
-if [[ -n "${call_line}" && -n "${clone_line}" && "${call_line}" -lt "${clone_line}" ]]; then
-    echo "ok   require_pulumi_backend is called before git clone"
-else
-    echo "FAIL require_pulumi_backend call (line '${call_line}') is not before git clone (line '${clone_line}')"
-    failures=$((failures + 1))
-fi
+check "backend is configured before git clone" '[[ -n "${call_line}" && -n "${clone_line}" && "${call_line}" -lt "${clone_line}" ]]'
 
 if [[ "${failures}" -ne 0 ]]; then
     echo "${failures} case(s) failed"

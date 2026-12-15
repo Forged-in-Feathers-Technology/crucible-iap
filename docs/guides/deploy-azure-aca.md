@@ -285,7 +285,7 @@ az containerapp create \
   --name crucible-api \
   --resource-group $RG \
   --environment crucible-env \
-  --image ghcr.io/ponack/crucible-iap:latest \
+  --image ghcr.io/forged-in-feathers-technology/crucible-iap-api:latest \
   --user-assigned $IDENTITY_ID \
   --min-replicas 1 \
   --max-replicas 5 \
@@ -399,7 +399,7 @@ sudo usermod -aG docker azureuser
 ### Pull the image
 
 ```bash
-docker pull ghcr.io/ponack/crucible-iap:latest
+docker pull ghcr.io/forged-in-feathers-technology/crucible-iap-api:latest
 ```
 
 ### Create the systemd service
@@ -431,7 +431,7 @@ ExecStart=/usr/bin/docker run --rm \
   -e MINIO_BUCKET_RUNS="crucible-runs" \
   -e MINIO_BUCKET_STATE="crucible-state" \
   -e MINIO_BUCKET_REGISTRY="crucible-registry" \
-  ghcr.io/ponack/crucible-iap:latest
+  ghcr.io/forged-in-feathers-technology/crucible-iap-api:latest
 ExecStop=/usr/bin/docker stop crucible-worker
 
 [Install]

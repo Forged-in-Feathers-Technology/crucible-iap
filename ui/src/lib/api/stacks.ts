@@ -355,7 +355,7 @@ export interface CloudOIDCConfig {
 // Where operators find the steps to restore missing state. Mirrors
 // statebackend.RestoreDocURL in the API; the link is never taken from a response.
 export const PULUMI_BACKEND_DOC_URL =
-	'https://github.com/Forged-in-Feathers-Technology/crucible-iap/blob/main/docs/operator-guide.md#move-pulumi-state-out-of-minio';
+	'https://github.com/Forged-in-Feathers-Technology/crucible-iap/blob/main/docs/operator-guide.md#pulumi-state';
 
 export const RESTORE_DOC_URL =
 	'https://github.com/Forged-in-Feathers-Technology/crucible-iap/blob/main/docs/operator-guide.md#restore-missing-state';

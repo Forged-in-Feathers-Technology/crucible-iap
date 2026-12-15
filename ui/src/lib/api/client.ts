@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Re-exports everything from the split API modules so existing imports continue to work.
 export * from './base';
+export * from './pulumi-state';
 export * from './stacks';
 export * from './runs';
 export * from './org';

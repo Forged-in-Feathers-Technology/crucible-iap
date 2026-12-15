@@ -5,12 +5,13 @@
 1. [Threat model](#threat-model)
 2. [Security controls](#security-controls)
 3. [Runner isolation](#runner-isolation)
-4. [Authentication and authorisation](#authentication-and-authorisation)
-5. [Secrets handling](#secrets-handling)
-6. [Network architecture](#network-architecture)
-7. [Audit log](#audit-log)
-8. [Hardening checklist](#hardening-checklist)
-9. [Reporting vulnerabilities](#reporting-vulnerabilities)
+4. [Verifying images](#verifying-images)
+5. [Authentication and authorisation](#authentication-and-authorisation)
+6. [Secrets handling](#secrets-handling)
+7. [Network architecture](#network-architecture)
+8. [Audit log](#audit-log)
+9. [Hardening checklist](#hardening-checklist)
+10. [Reporting vulnerabilities](#reporting-vulnerabilities)
 
 ---
 
@@ -35,7 +36,7 @@ Crucible runs infrastructure automation jobs on your behalf. The principal threa
 
 - TLS enforced by Caddy for all external traffic (Let's Encrypt or self-signed)
 - `Strict-Transport-Security: max-age=31536000; includeSubDomains; preload`
-- `Content-Security-Policy` blocks inline script injection, clickjacking via `frame-ancestors 'none'`
+- SvelteKit sets the UI's `Content-Security-Policy`. Inline scripts require a per-request nonce, `frame-ancestors 'none'` prevents framing the UI, and `img-src 'self' data:` blocks remote README images.
 - `X-Content-Type-Options: nosniff` prevents MIME sniffing
 - `Referrer-Policy: strict-origin-when-cross-origin`
 
@@ -47,6 +48,8 @@ Crucible runs infrastructure automation jobs on your behalf. The principal threa
 | Refresh JWT | 7 days | `refresh` | Obtain new access token |
 | Runner JWT | Job duration | `runner` | Container → API callbacks only |
 | Stack token | Until revoked | — | Terraform state backend HTTP Basic auth |
+
+**Grafana gate cookie.** `crucible_grafana` lets a signed-in user open `/grafana`. It is `Path=/grafana`, `HttpOnly`, `SameSite=Strict` and `Secure`, lives 15 minutes, is issued at sign-in and on refresh, and is cleared at sign-out. It is a JWT with its own audience (`grafana`) signed with a key derived from `CRUCIBLE_SECRET_KEY`, so it is never accepted by the API: the JWT middleware refuses every token that carries an audience. Grafana never sees it, because the proxy strips the `Cookie` header before the request reaches Grafana.
 
 Runner JWTs are issued per-job and include the `stack_id` claim, validated on every callback. A compromised runner container cannot access other stacks.
 
@@ -73,6 +76,46 @@ Each infrastructure job runs in a dedicated Docker container:
 The runner container communicates back to the API using a short-lived JWT. It cannot reach PostgreSQL or MinIO directly.
 
 **Egress control:** The `crucible-runner` Docker network is isolated from `frontend` and `backend` networks by default. If your IaC requires outbound internet access (e.g. to reach cloud provider APIs), ensure your Docker host's network policy allows it. For tighter control, use a network proxy or firewall rules on the host to restrict egress to known endpoints.
+
+---
+
+## Verifying images
+
+Every image Crucible publishes is signed with [cosign](https://docs.sigstore.dev/cosign/overview/) (keyless, through GitHub Actions) and carries a CycloneDX SBOM attestation: `crucible-iap-api`, `crucible-iap-ui`, `crucible-iap-runner` and `crucible-agent` at `ghcr.io/forged-in-feathers-technology`. One command checks all four:
+
+```bash
+scripts/verify-images.sh 0.10.0     # a release (the tag without its leading v)
+scripts/verify-images.sh edge       # the images built from main
+```
+
+Run it from a checkout, or fetch the script from the release tag first:
+
+```bash
+curl -fLO https://raw.githubusercontent.com/Forged-in-Feathers-Technology/crucible-iap/v0.10.0/scripts/verify-images.sh
+bash verify-images.sh 0.10.0
+```
+
+It needs **cosign 2.6.3 or newer**. Images are signed with cosign 3, which stores the signature as a sigstore bundle. Older clients do not look there and print `no signatures found` for a signed image, which looks the same as an unsigned one, so the script refuses to run with an older cosign.
+
+For each image the script verifies the signature and the SBOM attestation, and accepts only a signature made by this repository's `.github/workflows/ci.yml` at the matching ref (the release tag for a version, `refs/heads/main` for `edge`) with the GitHub Actions issuer `https://token.actions.githubusercontent.com`. It exits non-zero if any image is unsigned or has no attestation. The script's own test (`scripts/test-verify-images.sh`) runs in CI before every real verification and proves it fails on an image that was never signed.
+
+To check one image by hand:
+
+```bash
+cosign verify \
+  --certificate-identity https://github.com/Forged-in-Feathers-Technology/crucible-iap/.github/workflows/ci.yml@refs/tags/v0.10.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/forged-in-feathers-technology/crucible-iap-api:0.10.0
+
+cosign verify-attestation --type cyclonedx \
+  --certificate-identity https://github.com/Forged-in-Feathers-Technology/crucible-iap/.github/workflows/ci.yml@refs/tags/v0.10.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/forged-in-feathers-technology/crucible-iap-api:0.10.0
+```
+
+**SBOMs.** From v0.10.0 each GitHub Release also carries the four SBOMs as assets: `crucible-iap-api-sbom.cdx.json`, `crucible-iap-ui-sbom.cdx.json`, `crucible-iap-runner-sbom.cdx.json` and `crucible-agent-sbom.cdx.json`.
+
+**Installs still on the legacy `ghcr.io/ponack` path.** Signatures are published only on the `ghcr.io/forged-in-feathers-technology` path. The images on the legacy path are byte-identical copies with the same digest, so verify by digest rather than by tag: read the digest of the image you pulled (`docker image inspect --format '{{index .RepoDigests 0}}' <image>`) and verify `ghcr.io/forged-in-feathers-technology/<image>@sha256:<digest>` with the commands above.
 
 ---
 
@@ -167,7 +210,8 @@ Internet
     ▼
 Caddy (frontend network)
     ├── /auth, /api, /health  → crucible-api (frontend + backend networks)
-    ├── /grafana              → grafana      (frontend + backend networks)
+    ├── /grafana              → grafana      (frontend + backend networks; gated by the
+    │                                           Crucible session through forward_auth, Cookie stripped)
     └── /*                   → crucible-ui  (frontend network only)
 
 crucible-api (backend network)
@@ -205,7 +249,8 @@ Before exposing Crucible to the internet:
 - [ ] `CRUCIBLE_SECRET_KEY` is at least 32 random characters (`openssl rand -hex 32`)
 - [ ] `POSTGRES_PASSWORD` is strong and not a default value
 - [ ] `MINIO_SECRET_KEY` is strong and not a default value
-- [ ] `GRAFANA_ADMIN_PASSWORD` is changed from `changeme`
+- [ ] Grafana's own login stays off (the default), or is re-enabled only with a strong password of your own
+- [ ] `CRUCIBLE_GRAFANA_EXPOSE` stays `127.0.0.1` unless a firewall limits that port to the proxy, and an external proxy applies the Grafana gate snippet from `deploy/proxy-examples`
 - [ ] `LOCAL_AUTH_PASSWORD` (if used) is strong
 - [ ] `CADDY_ACME_EMAIL` is set for Let's Encrypt production certificates
 - [ ] `/metrics` is not reachable from the public internet (verified: not proxied by Caddy)

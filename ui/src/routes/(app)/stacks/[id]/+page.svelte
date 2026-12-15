@@ -2,12 +2,13 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
-	import { stacks, runs, integrations, varSets, deps, stackMembers, org, orgTags, cloudOIDC, stackTemplates, workerPools, githubApp, projects, analyticsApi, RESTORE_DOC_URL, PULUMI_BACKEND_DOC_URL, type Stack, type Run, type StackToken, type StackEnvVar, type Integration, type StateBackendProvider, type S3StateBackendConfig, type GCSStateBackendConfig, type AzureStateBackendConfig, type RemoteStateSource, type WebhookDelivery, type VarSet, type StackVarSetRef, type StateResource, type StateOutput, type StateVersion, type StateDiff, type PlanDiff, type StackDep, type StackMember, type OrgMember, type CloudOIDCConfig, type OutgoingWebhook, type OutgoingWebhookDelivery, type StackTemplate, type WorkerPool, type Tag, type GitHubAppView, type Project, type CostPoint } from '$lib/api/client';
+	import { stacks, runs, integrations, varSets, deps, stackMembers, org, orgTags, cloudOIDC, stackTemplates, workerPools, githubApp, projects, analyticsApi, ApiError, RESTORE_DOC_URL, PULUMI_BACKEND_DOC_URL, type Stack, type Run, type StackToken, type StackEnvVar, type Integration, type StateBackendProvider, type S3StateBackendConfig, type GCSStateBackendConfig, type AzureStateBackendConfig, type RemoteStateSource, type WebhookDelivery, type VarSet, type StackVarSetRef, type StateResource, type StateOutput, type StateVersion, type StateDiff, type PlanDiff, type StackDep, type StackMember, type OrgMember, type CloudOIDCConfig, type OutgoingWebhook, type OutgoingWebhookDelivery, type StackTemplate, type WorkerPool, type Tag, type GitHubAppView, type Project, type CostPoint } from '$lib/api/client';
 	import { triggerBadge } from '$lib/trigger';
 	import { auth } from '$lib/stores/auth.svelte';
 	import DepGraph from '$lib/components/DepGraph.svelte';
 	import TypedConfirmModal from '$lib/components/TypedConfirmModal.svelte';
 	import PoliciesTab from '$lib/components/stack-detail/PoliciesTab.svelte';
+	import PulumiStateTab from '$lib/components/stack-detail/PulumiStateTab.svelte';
 	import { toast } from '$lib/stores/toasts.svelte';
 
 	const stackID = $derived(page.params.id as string);
@@ -172,6 +173,7 @@
 
 	// Env vars
 	let envVars = $state<StackEnvVar[]>([]);
+	let envVarsHidden = $state(false);
 	let newEnvName = $state('');
 	let newEnvValue = $state('');
 	let newEnvSecret = $state(true);
@@ -395,7 +397,12 @@
 				stacks.get(stackID),
 				runs.list(stackID),
 				stacks.tokens.list(stackID),
-				stacks.env.list(stackID),
+				// Member-only: for viewers this must not fail the rest of the page.
+				stacks.env.list(stackID).catch((e) => {
+					if (!(e instanceof ApiError && e.status === 403)) throw e;
+					envVarsHidden = true;
+					return [];
+				}),
 				stacks.remoteState.list(stackID),
 				stacks.list(0, 200),
 				integrations.list(),
@@ -1481,7 +1488,7 @@
 	{#if stack.warning}
 		<div role="alert" class="rounded border border-amber-800 bg-amber-950/40 p-3 text-sm text-amber-400 space-y-1">
 			<p>{stack.warning}</p>
-			<a href={PULUMI_BACKEND_DOC_URL} target="_blank" rel="noopener noreferrer" class="underline hover:text-amber-300">How to set a Pulumi backend</a>
+			<a href={PULUMI_BACKEND_DOC_URL} target="_blank" rel="noopener noreferrer" class="underline hover:text-amber-300">How Pulumi state works</a>
 		</div>
 	{/if}
 
@@ -2172,7 +2179,11 @@
 
 	{/if}
 
-	{#if detailSection === 'state'}
+	{#if detailSection === 'state' && stack.tool === 'pulumi'}
+	<PulumiStateTab stackId={stack.id} stackName={stack.name} />
+	{/if}
+
+	{#if detailSection === 'state' && stack.tool !== 'pulumi'}
 	<!-- Resource explorer -->
 	<section class="space-y-3">
 		<div class="flex items-center justify-between">
@@ -2251,7 +2262,7 @@
 
 	{/if}
 
-	{#if detailSection === 'state'}
+	{#if detailSection === 'state' && stack.tool !== 'pulumi'}
 	<!-- Outputs -->
 	<section class="space-y-3">
 		<div class="flex items-center justify-between">
@@ -2288,7 +2299,7 @@
 
 	{/if}
 
-	{#if detailSection === 'state'}
+	{#if detailSection === 'state' && stack.tool !== 'pulumi'}
 	<!-- State version history -->
 	<section class="space-y-3">
 		<h2 class="text-sm font-medium text-zinc-400 uppercase tracking-wide">State History</h2>
@@ -2393,7 +2404,7 @@
 
 	{/if}
 
-	{#if detailSection === 'state'}
+	{#if detailSection === 'state' && stack.tool !== 'pulumi'}
 	<!-- Plan comparison -->
 	<section class="space-y-3">
 		<h2 class="text-sm font-medium text-zinc-400 uppercase tracking-wide">Plan Comparison</h2>
@@ -2596,7 +2607,7 @@
 		<PoliciesTab {stackID} />
 	{/if}
 
-	{#if detailSection === 'state'}
+	{#if detailSection === 'state' && stack.tool !== 'pulumi'}
 	<!-- Remote state sources -->
 	<section class="space-y-3">
 		<h2 class="text-sm font-medium text-zinc-400 uppercase tracking-wide">Remote state sources</h2>
@@ -2666,6 +2677,9 @@
 		<h2 class="text-sm font-medium text-zinc-400 uppercase tracking-wide">Environment variables</h2>
 		<p class="text-xs text-zinc-500">Values are encrypted at rest and injected into runner containers. Secret values are write-only and cannot be read back; plain values are visible here.</p>
 
+		{#if envVarsHidden}
+			<p class="text-zinc-600 text-sm">Member access is needed to see environment variables.</p>
+		{:else}
 		{#if envVars.length > 0}
 			<div class="border border-zinc-800 rounded-xl overflow-x-auto overflow-y-hidden">
 				<table class="w-full text-sm">
@@ -2735,6 +2749,7 @@
 				{/if}
 			</p>
 		</form>
+		{/if}
 	</section>
 
 	{/if}
@@ -3321,7 +3336,7 @@
 
 	{/if}
 
-	{#if detailSection === 'state'}
+	{#if detailSection === 'state' && stack.tool !== 'pulumi'}
 	<!-- External state backend -->
 	<section class="space-y-3">
 		<h2 class="text-sm font-medium text-zinc-400 uppercase tracking-wide">External state backend</h2>
@@ -4057,7 +4072,7 @@
 
 	{/if}
 
-	{#if detailSection === 'state'}
+	{#if detailSection === 'state' && stack.tool !== 'pulumi'}
 	<!-- State backend / tokens -->
 	<section class="space-y-3">
 		<h2 class="text-sm font-medium text-zinc-400 uppercase tracking-wide">State backend</h2>

@@ -6,7 +6,7 @@ FROM alpine:3.21@sha256:22e0ec13c0db6b3e1ba3280e831fc50ba7bffe58e81f31670a64b1af
 
 # The worker refuses a default runner image below this contract; bump it when the
 # worker needs a newer entrypoint (api/internal/runner MinRunnerContract).
-LABEL io.crucible.runner-contract="2"
+LABEL io.crucible.runner-contract="3"
 
 # Every downloaded binary is pinned by SHA-256 (amd64 only; the image is amd64-only).
 # To bump a tool: take the hash from the vendor's published sums file AND from an
@@ -19,7 +19,7 @@ ARG TERRAFORM_VERSION=1.10.5
 ARG TERRAFORM_SHA256_AMD64=0566a24f5332098b15716ebc394be503f4094acba5ba529bf5eb0698ed5e2a90
 ARG TERRAGRUNT_VERSION=0.72.1
 ARG TERRAGRUNT_SHA256_AMD64=870fe8de2f05579836ab411890130d848bf4e0d58d45b7128842fb3f77567c9a
-ARG ANSIBLE_VERSION=11.2.0
+ARG ANSIBLE_VERSION=12.3.0
 ARG PULUMI_VERSION=3.154.0
 ARG PULUMI_SHA256_AMD64=39235bd061997e502eae88d7e003ed9a4ada18cc0211967ef751e083f1195fee
 ARG INFRACOST_VERSION=0.10.40
@@ -71,13 +71,14 @@ RUN pip3 install --no-cache-dir --break-system-packages --require-hashes --only-
         -r /tmp/requirements-ansible.txt \
     && rm /tmp/requirements-ansible.txt
 
-# Install Pulumi CLI
+# Install Pulumi CLI and the language hosts for supported runtimes
 RUN curl -fsSL "https://github.com/pulumi/pulumi/releases/download/v${PULUMI_VERSION}/pulumi-v${PULUMI_VERSION}-linux-x64.tar.gz" \
     -o /tmp/pulumi.tar.gz \
     && echo "${PULUMI_SHA256_AMD64}  /tmp/pulumi.tar.gz" | sha256sum -c - \
-    && tar -xzf /tmp/pulumi.tar.gz --strip-components=1 -C /usr/local/bin/ pulumi/pulumi \
-    && rm /tmp/pulumi.tar.gz \
-    && chmod +x /usr/local/bin/pulumi
+    && tar -xzf /tmp/pulumi.tar.gz --strip-components=1 -C /usr/local/bin/ \
+        pulumi/pulumi pulumi/pulumi-language-yaml pulumi/pulumi-language-nodejs \
+        pulumi/pulumi-language-python pulumi/pulumi-language-python-exec \
+    && rm /tmp/pulumi.tar.gz
 
 # Install Infracost
 RUN curl -fsSL "https://github.com/infracost/infracost/releases/download/v${INFRACOST_VERSION}/infracost-linux-amd64.tar.gz" \

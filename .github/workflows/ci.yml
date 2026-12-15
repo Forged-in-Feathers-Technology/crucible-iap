@@ -34,13 +34,13 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5  # zizmor: ignore[artipacked] — git-auto-commit-action requires stored credentials
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5.0.1  # zizmor: ignore[artipacked] — git-auto-commit-action requires stored credentials
         with:
           fetch-depth: 0
           ref: ${{ github.head_ref || github.ref_name }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c  # v6
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c  # v6.4.0
         with:
           go-version: "1.26"
           cache: false
@@ -77,10 +77,98 @@ jobs:
 
       - name: Commit go.sum if changed
         if: github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name != 'main'
-        uses: stefanzweifel/git-auto-commit-action@04702edda442b2e678b25b537cec683a1493fcb9  # v7
+        uses: stefanzweifel/git-auto-commit-action@04702edda442b2e678b25b537cec683a1493fcb9  # v7.1.0
         with:
           commit_message: "chore: update go.sum"
           file_pattern: "api/go.sum api/go.mod"
+
+  cli:
+    name: CLI ${{ matrix.os }}/${{ matrix.arch }}
+    runs-on: ubuntu-latest
+    needs: [api]
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, darwin]
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c  # v6.4.0
+        with:
+          go-version: "1.26"
+          cache: false
+
+      - name: Build
+        working-directory: api
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: "0"
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            version="$REF_NAME"
+          else
+            version="edge-${GITHUB_SHA:0:7}"
+          fi
+          go build -trimpath -ldflags "-s -w -X main.version=${version}" \
+            -o "../crucible_${GOOS}_${GOARCH}" ./cmd/crucible
+
+      - name: Upload CLI binary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: cli-${{ matrix.os }}-${{ matrix.arch }}
+          path: crucible_${{ matrix.os }}_${{ matrix.arch }}
+          if-no-files-found: error
+
+  cli-sign:
+    name: Sign CLI checksums
+    runs-on: ubuntu-latest
+    needs: [cli]
+    if: github.event_name == 'push' && github.repository == 'Forged-in-Feathers-Technology/crucible-iap' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    permissions:
+      id-token: write
+    steps:
+      - name: Download CLI binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: cli-*
+          merge-multiple: true
+          path: dist
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+        with:
+          # The installer default (v3.1.5) lacks two advisory fixes.
+          cosign-release: "v3.1.6"
+
+      - name: Checksums and signature
+        working-directory: dist
+        run: |
+          sha256sum crucible_* > checksums.txt
+          test "$(wc -l < checksums.txt)" -eq 4
+          sha256sum -c checksums.txt
+          cosign sign-blob --yes --bundle checksums.txt.sigstore.json checksums.txt
+
+      - name: Verify the signature
+        working-directory: dist
+        run: |
+          cosign verify-blob --bundle checksums.txt.sigstore.json \
+            --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/ci.yml@${GITHUB_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+
+      - name: Upload signed CLI release files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: cli-release
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 90
 
   ui:
     name: UI (SvelteKit)
@@ -88,7 +176,7 @@ jobs:
     permissions:
       contents: write  # needed by git-auto-commit-action
     steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5  # zizmor: ignore[artipacked] — git-auto-commit-action requires stored credentials
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5.0.1  # zizmor: ignore[artipacked] — git-auto-commit-action requires stored credentials
         with:
           fetch-depth: 0
           ref: ${{ github.head_ref || github.ref_name }}
@@ -115,9 +203,17 @@ jobs:
         working-directory: ui
         run: pnpm svelte-check
 
+      - name: Unit tests
+        working-directory: ui
+        run: pnpm exec vitest run
+
       - name: Build
         working-directory: ui
         run: pnpm build
+
+      - name: Content security policy check
+        working-directory: ui
+        run: node scripts/check-csp.mjs
 
       - name: Dependency CVE scan (cve-lite-cli)
         working-directory: ui
@@ -128,7 +224,7 @@ jobs:
 
       - name: Commit lockfile if changed
         if: github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name != 'main'
-        uses: stefanzweifel/git-auto-commit-action@04702edda442b2e678b25b537cec683a1493fcb9  # v7
+        uses: stefanzweifel/git-auto-commit-action@04702edda442b2e678b25b537cec683a1493fcb9  # v7.1.0
         with:
           commit_message: "chore: update pnpm-lock.yaml"
           file_pattern: "ui/pnpm-lock.yaml"
@@ -139,12 +235,12 @@ jobs:
     permissions:
       contents: write  # needed by git-auto-commit-action (gofmt)
     steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5  # zizmor: ignore[artipacked] — git-auto-commit-action requires stored credentials
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5.0.1  # zizmor: ignore[artipacked] — git-auto-commit-action requires stored credentials
         with:
           ref: ${{ github.head_ref || github.ref_name }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c  # v6
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c  # v6.4.0
         with:
           go-version: "1.26"
           cache: false
@@ -162,7 +258,7 @@ jobs:
 
       - name: Commit gofmt changes
         if: github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name != 'main'
-        uses: stefanzweifel/git-auto-commit-action@04702edda442b2e678b25b537cec683a1493fcb9  # v7
+        uses: stefanzweifel/git-auto-commit-action@04702edda442b2e678b25b537cec683a1493fcb9  # v7.1.0
         with:
           commit_message: "chore: gofmt"
           file_pattern: "api/**/*.go"
@@ -195,11 +291,11 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c  # v6
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c  # v6.4.0
         with:
           go-version: "1.26"
           # Scan with the newest 1.26 patch: the runner image caches an older one
@@ -243,24 +339,41 @@ jobs:
       - name: Linked docker/docker packages are client-side only
         run: bash scripts/check-docker-deps.sh
 
+  promotion-test:
+    name: Image promotion tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5.0.1
+        with:
+          persist-credentials: false
+      - name: Install skopeo
+        run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Test promotion against a disposable registry
+        run: bash scripts/test-promote-images.sh
+
   docker:
     name: Docker
     runs-on: ubuntu-latest
     needs: [api, ui, lint, vuln]
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.repository == 'Forged-in-Feathers-Technology/crucible-iap' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     permissions:
       contents: read
       packages: write
-      id-token: write
     outputs:
+      api-digest: ${{ steps.build-api.outputs.digest }}
+      ui-digest: ${{ steps.build-ui.outputs.digest }}
       runner-digest: ${{ steps.build-runner.outputs.digest }}
+      agent-digest: ${{ steps.build-agent.outputs.digest }}
       tags-api: ${{ steps.meta-api.outputs.tags }}
       tags-ui: ${{ steps.meta-ui.outputs.tags }}
       tags-runner: ${{ steps.meta-runner.outputs.tags }}
+      tags-agent: ${{ steps.meta-agent.outputs.tags }}
     steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5.0.1
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Resolve version
@@ -317,25 +430,36 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
 
+      - name: Agent image metadata
+        id: meta-agent
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051  # v5
+        with:
+          images: ghcr.io/forged-in-feathers-technology/crucible-agent
+          tags: |
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=edge,enable=${{ github.ref == 'refs/heads/main' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
       - name: Build and push API image
+        id: build-api
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6
         with:
           context: .
           file: deploy/Dockerfile.api
-          push: true
-          tags: ${{ steps.meta-api.outputs.tags }}
+          outputs: type=image,name=ghcr.io/forged-in-feathers-technology/crucible-iap-api,push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta-api.outputs.labels }}
           build-args: VERSION=${{ steps.version.outputs.value }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Build and push UI image
+        id: build-ui
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6
         with:
           context: .
           file: deploy/Dockerfile.ui
-          push: true
-          tags: ${{ steps.meta-ui.outputs.tags }}
+          outputs: type=image,name=ghcr.io/forged-in-feathers-technology/crucible-iap-ui,push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta-ui.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -346,75 +470,97 @@ jobs:
         with:
           context: runner
           file: runner/Dockerfile
-          push: true
-          tags: ${{ steps.meta-runner.outputs.tags }}
+          outputs: type=image,name=ghcr.io/forged-in-feathers-technology/crucible-iap-runner,push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta-runner.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  # Temporary: the repo moved from ponack to Forged-in-Feathers-Technology, but
-  # container packages do not move with a repository. Installs created before the
-  # move still pull ghcr.io/ponack/*, so copy each published tag there for a few
-  # releases. Deliberately not a dependency of `release`: a legacy-copy failure
-  # must be visible, but must not block the release itself.
-  legacy-images:
-    name: Copy images to legacy registry path
+      # amd64 only (D-04): the agent talks to the host Docker daemon and arm64
+      # images are out of scope for this release.
+      - name: Build and push agent image
+        id: build-agent
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6
+        with:
+          context: .
+          file: deploy/Dockerfile.agent
+          platforms: linux/amd64
+          outputs: type=image,name=ghcr.io/forged-in-feathers-technology/crucible-agent,push-by-digest=true,name-canonical=true,push=true
+          labels: ${{ steps.meta-agent.outputs.labels }}
+          build-args: VERSION=${{ steps.version.outputs.value }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  install-test:
+    name: Fresh install test
     runs-on: ubuntu-latest
     needs: [docker]
-    permissions: {}
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      api-ref: ${{ steps.smoke.outputs.api-ref }}
+      ui-ref: ${{ steps.smoke.outputs.ui-ref }}
+      runner-ref: ${{ steps.smoke.outputs.runner-ref }}
+      agent-ref: ${{ steps.smoke.outputs.agent-ref }}
     steps:
-      - name: Check for legacy registry token
-        id: token
-        env:
-          LEGACY_GHCR_TOKEN: ${{ secrets.LEGACY_GHCR_TOKEN }}
-        run: |
-          if [[ -n "$LEGACY_GHCR_TOKEN" ]]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            echo "::error::LEGACY_GHCR_TOKEN is not set: installs on ghcr.io/ponack/* will not receive $GITHUB_REF_NAME"
-            exit 1
-          else
-            echo "::warning::LEGACY_GHCR_TOKEN is not set: skipping copy to ghcr.io/ponack/*"
-          fi
-
-      - name: Log in to GHCR as the legacy owner
-        if: steps.token.outputs.present == 'true'
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Log in to GHCR
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3
         with:
           registry: ghcr.io
-          username: ponack
-          password: ${{ secrets.LEGACY_GHCR_TOKEN }}
-
-      - name: Copy tags
-        if: steps.token.outputs.present == 'true'
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Fresh install from candidate digests
+        id: smoke
         env:
-          TAGS_API: ${{ needs.docker.outputs.tags-api }}
-          TAGS_UI: ${{ needs.docker.outputs.tags-ui }}
-          TAGS_RUNNER: ${{ needs.docker.outputs.tags-runner }}
+          API_DIGEST: ${{ needs.docker.outputs.api-digest }}
+          UI_DIGEST: ${{ needs.docker.outputs.ui-digest }}
+          RUNNER_DIGEST: ${{ needs.docker.outputs.runner-digest }}
+          AGENT_DIGEST: ${{ needs.docker.outputs.agent-digest }}
         run: |
           set -euo pipefail
-          printf '%s\n' "$TAGS_API" "$TAGS_UI" "$TAGS_RUNNER" | while read -r src; do
-            [[ -n "$src" ]] || continue
-            dst="${src/#ghcr.io\/forged-in-feathers-technology\//ghcr.io/ponack/}"
-            if [[ "$dst" == "$src" ]]; then
-              echo "::error::unexpected image name: $src"
-              exit 1
-            fi
-            echo "$src -> $dst"
-            docker buildx imagetools create --tag "$dst" "$src"
-          done
+          refs=("ghcr.io/forged-in-feathers-technology/crucible-iap-api@$API_DIGEST" "ghcr.io/forged-in-feathers-technology/crucible-iap-ui@$UI_DIGEST" "ghcr.io/forged-in-feathers-technology/crucible-iap-runner@$RUNNER_DIGEST" "ghcr.io/forged-in-feathers-technology/crucible-agent@$AGENT_DIGEST")
+          for ref in "${refs[@]}"; do [[ "$ref" =~ @sha256:[0-9a-f]{64}$ ]] || { echo '::error::invalid candidate digest'; exit 1; }; done
+          timeout 1800 bash scripts/install-smoke.sh "${refs[@]}"
+          echo "api-ref=${refs[0]}" >> "$GITHUB_OUTPUT"
+          echo "ui-ref=${refs[1]}" >> "$GITHUB_OUTPUT"
+          echo "runner-ref=${refs[2]}" >> "$GITHUB_OUTPUT"
+          echo "agent-ref=${refs[3]}" >> "$GITHUB_OUTPUT"
 
   sign:
-    name: Sign runner image
+    name: Sign ${{ matrix.name }}
     runs-on: ubuntu-latest
-    needs: [docker]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [docker, install-test]
+    # Candidate and install jobs run only on canonical main/tag pushes.
     permissions:
       id-token: write
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: crucible-iap-api
+            sbom: crucible-iap-api-sbom.cdx.json
+            image-ref: ${{ needs.install-test.outputs.api-ref }}
+          - name: crucible-iap-ui
+            sbom: crucible-iap-ui-sbom.cdx.json
+            image-ref: ${{ needs.install-test.outputs.ui-ref }}
+          - name: crucible-iap-runner
+            sbom: crucible-iap-runner-sbom.cdx.json
+            image-ref: ${{ needs.install-test.outputs.runner-ref }}
+          - name: crucible-agent
+            sbom: crucible-agent-sbom.cdx.json
+            image-ref: ${{ needs.install-test.outputs.agent-ref }}
     steps:
       - name: Install cosign
-        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac  # v3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+        with:
+          # The installer default (v3.1.5) lacks two advisory fixes. Signatures made by
+          # cosign 3 are read by cosign 2.6.3 and newer (scripts/verify-images.sh gates on it).
+          cosign-release: "v3.1.6"
 
       - name: Log in to GHCR
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3
@@ -423,74 +569,212 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Sign runner image
+      - name: Sign image
         env:
-          COSIGN_EXPERIMENTAL: "true"
-          RUNNER_DIGEST: ${{ needs.docker.outputs.runner-digest }}
-        run: |
-          cosign sign --yes \
-            ghcr.io/forged-in-feathers-technology/crucible-iap-runner@$RUNNER_DIGEST
+          IMAGE: ${{ matrix.image-ref }}
+        run: cosign sign --yes "$IMAGE"
 
-      - name: Generate runner image SBOM (CycloneDX)
+      - name: Generate image SBOM (CycloneDX)
         uses: anchore/sbom-action@55dc4ee22412511ee8c3142cbea40418e6cec693  # v0.17.8
         with:
-          image: ghcr.io/forged-in-feathers-technology/crucible-iap-runner@${{ needs.docker.outputs.runner-digest }}
+          image: ${{ matrix.image-ref }}
           format: cyclonedx-json
-          output-file: crucible-iap-runner-sbom.cdx.json
+          output-file: ${{ matrix.sbom }}
           upload-artifact: false
           upload-release-assets: false
 
-      - name: Attest SBOM to runner image
+      - name: Attest SBOM
         env:
-          COSIGN_EXPERIMENTAL: "true"
-          RUNNER_DIGEST: ${{ needs.docker.outputs.runner-digest }}
-        run: |
-          cosign attest --yes \
-            --predicate crucible-iap-runner-sbom.cdx.json \
-            --type cyclonedx \
-            ghcr.io/forged-in-feathers-technology/crucible-iap-runner@$RUNNER_DIGEST
+          IMAGE: ${{ matrix.image-ref }}
+          SBOM: ${{ matrix.sbom }}
+        run: cosign attest --yes --predicate "$SBOM" --type cyclonedx "$IMAGE"
 
       - name: Upload SBOM as workflow artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
-          name: runner-sbom
-          path: crucible-iap-runner-sbom.cdx.json
+          name: sbom-${{ matrix.name }}
+          path: ${{ matrix.sbom }}
           if-no-files-found: error
           retention-days: 90
+
+  # Verifies what sign just published, with the same script users run, after a
+  # self-test proving the script fails on an image that was never signed.
+  verify-images:
+    name: Verify image signatures and SBOMs
+    runs-on: ubuntu-latest
+    needs: [sign, install-test]
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+        with:
+          cosign-release: "v3.1.6"
+
+      # The agent package stays private until the owner makes it public.
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: "Self-test: an unsigned image must fail"
+        run: bash scripts/test-verify-images.sh
+
+      - name: Verify tested digests
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          API_REF: ${{ needs.install-test.outputs.api-ref }}
+          UI_REF: ${{ needs.install-test.outputs.ui-ref }}
+          RUNNER_REF: ${{ needs.install-test.outputs.runner-ref }}
+          AGENT_REF: ${{ needs.install-test.outputs.agent-ref }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then ver="${REF_NAME#v}"; else ver=edge; fi
+          bash scripts/verify-images.sh --digest "$ver" "$API_REF" "$UI_REF" "$RUNNER_REF" "$AGENT_REF"
+
+  promote:
+    name: Promote tested images
+    runs-on: ubuntu-latest
+    needs: [docker, install-test, sign, verify-images, promotion-test]
+    if: github.repository == 'Forged-in-Feathers-Technology/crucible-iap' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    concurrency:
+      group: ${{ github.ref == 'refs/heads/main' && 'edge-promotion' || format('release-promotion-{0}', github.ref) }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      promoted: ${{ steps.promote.outputs.promoted }}
+      legacy-result: ${{ steps.legacy-copy.outcome }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Promote canonical tags
+        id: promote
+        env:
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          API_REF: ${{ needs.install-test.outputs.api-ref }}
+          UI_REF: ${{ needs.install-test.outputs.ui-ref }}
+          RUNNER_REF: ${{ needs.install-test.outputs.runner-ref }}
+          AGENT_REF: ${{ needs.install-test.outputs.agent-ref }}
+          TAGS_API: ${{ needs.docker.outputs.tags-api }}
+          TAGS_UI: ${{ needs.docker.outputs.tags-ui }}
+          TAGS_RUNNER: ${{ needs.docker.outputs.tags-runner }}
+          TAGS_AGENT: ${{ needs.docker.outputs.tags-agent }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF" == refs/heads/main ]]; then mode=edge; else mode=release; fi
+          set +e
+          bash scripts/promote-images.sh "$mode" "$REF" "$SHA" "$API_REF" "$UI_REF" "$RUNNER_REF" "$AGENT_REF" "$TAGS_API" "$TAGS_UI" "$TAGS_RUNNER" "$TAGS_AGENT"
+          rc=$?
+          set -e
+          if [[ $rc == 75 ]]; then echo 'main was superseded; edge promotion skipped'; echo 'promoted=false' >> "$GITHUB_OUTPUT"; exit 0; fi
+          [[ $rc == 0 ]] || exit "$rc"
+          echo 'promoted=true' >> "$GITHUB_OUTPUT"
+      - name: Replicate to legacy registry path
+        id: legacy-copy
+        if: steps.promote.outputs.promoted == 'true'
+        continue-on-error: true
+        env:
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LEGACY_GHCR_TOKEN: ${{ secrets.LEGACY_GHCR_TOKEN }}
+          API_REF: ${{ needs.install-test.outputs.api-ref }}
+          UI_REF: ${{ needs.install-test.outputs.ui-ref }}
+          RUNNER_REF: ${{ needs.install-test.outputs.runner-ref }}
+          AGENT_REF: ${{ needs.install-test.outputs.agent-ref }}
+          TAGS_API: ${{ needs.docker.outputs.tags-api }}
+          TAGS_UI: ${{ needs.docker.outputs.tags-ui }}
+          TAGS_RUNNER: ${{ needs.docker.outputs.tags-runner }}
+          TAGS_AGENT: ${{ needs.docker.outputs.tags-agent }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$LEGACY_GHCR_TOKEN" ]]; then
+            if [[ "$REF" == refs/tags/* ]]; then echo '::error::LEGACY_GHCR_TOKEN is not set; legacy release images were not copied'; exit 1; fi
+            echo '::warning::LEGACY_GHCR_TOKEN is not set; skipping edge legacy copy'; exit 0
+          fi
+          sudo apt-get update && sudo apt-get install -y skopeo
+          source_auth="$RUNNER_TEMP/source-auth.json"
+          dest_auth="$RUNNER_TEMP/legacy-auth.json"
+          printf '{}\n' > "$source_auth"; printf '{}\n' > "$dest_auth"
+          printf '%s' "$GH_TOKEN" | skopeo login --authfile "$source_auth" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          printf '%s' "$LEGACY_GHCR_TOKEN" | skopeo login --authfile "$dest_auth" --username ponack --password-stdin ghcr.io
+          bash scripts/promote-images.sh legacy "$REF" "$SHA" "$API_REF" "$UI_REF" "$RUNNER_REF" "$AGENT_REF" "$TAGS_API" "$TAGS_UI" "$TAGS_RUNNER" "$TAGS_AGENT"
+
+  legacy-report:
+    name: Legacy image copy result
+    runs-on: ubuntu-latest
+    needs: [promote]
+    if: needs.promote.outputs.legacy-result == 'failure'
+    permissions: {}
+    steps:
+      - run: echo '::error::Legacy registry replication failed; canonical publication and release remain available' && exit 1
 
   release:
     name: GitHub Release
     runs-on: ubuntu-latest
-    needs: [docker, sign]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [docker, install-test, sign, verify-images, promote, cli-sign]
+    if: github.repository == 'Forged-in-Feathers-Technology/crucible-iap' && startsWith(github.ref, 'refs/tags/v') && needs.promote.outputs.promoted == 'true'
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Download SBOM artifact
+      - name: Download SBOM artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
-          name: runner-sbom
-          path: .
+          pattern: sbom-*
+          merge-multiple: true
+          path: sboms
+
+      - name: Download signed CLI release files
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: cli-release
+          path: dist
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REF_NAME: ${{ github.ref_name }}
         run: |
+          # The notes file is prepended to the generated notes. Do not create the
+          # release by hand before CI, or the assets-only branch skips the notes.
+          notes=()
+          if [[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] && [ -f "docs/releases/${REF_NAME}.md" ]; then
+            notes=(--notes-file "docs/releases/${REF_NAME}.md")
+          fi
           if gh release view "$REF_NAME" > /dev/null 2>&1; then
-            echo "Release $REF_NAME already exists — uploading SBOM only."
-            gh release upload "$REF_NAME" crucible-iap-runner-sbom.cdx.json --clobber
+            echo "Release $REF_NAME already exists — uploading assets only."
+            gh release upload "$REF_NAME" sboms/* dist/* --clobber
           else
             gh release create "$REF_NAME" \
               --title "Crucible IAP $REF_NAME" \
               --generate-notes \
+              "${notes[@]}" \
               --verify-tag \
-              crucible-iap-runner-sbom.cdx.json
+              sboms/* dist/*
           fi
 
   zizmor:
@@ -500,7 +784,7 @@ jobs:
       contents: read
       security-events: write
     steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5.0.1
         with:
           persist-credentials: false
 

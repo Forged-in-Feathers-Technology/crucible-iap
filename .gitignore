@@ -41,3 +41,4 @@ deploy/volumes/
 
 # AI assistant context files — keep local, never publish
 CLAUDE.md
+/paseo.json

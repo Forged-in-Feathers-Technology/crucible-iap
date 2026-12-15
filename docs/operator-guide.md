@@ -139,9 +139,9 @@ Crucible will:
 - Run database migrations automatically on first start
 - Provision TLS via Let's Encrypt (set `CADDY_ACME_EMAIL` for production)
 - Be available at `https://crucible.example.com`
-- Expose Grafana at `https://crucible.example.com/grafana`
+- Expose Grafana at `https://crucible.example.com/grafana`, for signed-in Crucible users only
 
-Set `GRAFANA_ADMIN_PASSWORD` before exposing Grafana publicly.
+Grafana has no login of its own. It opens only with a signed-in Crucible session; see [Grafana access](#grafana-access).
 
 ### 4. External reverse proxy
 
@@ -195,9 +195,8 @@ Check the result after any proxy change: log in from another machine and confirm
 | `RUNNER_JOB_TIMEOUT_MINUTES` | no | `60` | Per-job hard timeout |
 | `RUNNER_MEMORY_LIMIT` | no | `2g` | Memory cap per runner container |
 | `RUNNER_CPU_LIMIT` | no | `1.0` | CPU cap per runner container |
-| `GRAFANA_ADMIN_USER` | no | `admin` | Grafana admin username |
-| `GRAFANA_ADMIN_PASSWORD` | no | `changeme` | **Change this** |
-| `CADDY_ACME_EMAIL` | no | — | Let's Encrypt email; blank = self-signed |
+| `CRUCIBLE_GRAFANA_EXPOSE` | no | `127.0.0.1` | Host address Grafana's port is published on. **`0.0.0.0` makes Grafana anonymously readable on your network** unless a firewall limits the port to the proxy. See [Grafana access](#grafana-access) |
+| `CADDY_ACME_EMAIL` | no | — | Blank = self-signed certificates from Caddy's local CA; an address = Let's Encrypt certificates with that email |
 | `CRUCIBLE_INSTANCE_ADMIN_EMAIL` | no | — | Email of the user who receives `is_instance_admin` on first login |
 | `CRUCIBLE_DISABLE_PERSONAL_ORGS` | no | `false` | Set `true` to skip auto-creating a personal org on login (MSP mode) |
 | `TRUSTED_PROXIES` | no | — (loopback, link-local and private ranges) | Comma-separated CIDRs of proxies trusted to report the client in `X-Forwarded-For`; replaces the default when set. See [Client IP and trusted proxies](#client-ip-and-trusted-proxies) |
@@ -251,7 +250,7 @@ Every tool binary the runner uses is checked against a SHA-256 value before it r
 | Terragrunt | 0.72.1 |
 | Pulumi | 3.154.0 |
 | Infracost | 0.10.40 |
-| Ansible | 11.2.0 |
+| Ansible | 12.3.0 |
 
 **Per-stack versions.** A stack can set `tool_version` as `MAJOR.MINOR.PATCH` with an optional pre-release suffix (for example `1.8.8` or `1.10.0-rc1`), without a leading `v`. An empty value means the baked version. Only OpenTofu, Terraform and Terragrunt can switch versions per stack. A version equal to the baked one uses the baked binary with no download. External agents always use the versions baked into their image.
 
@@ -677,9 +676,10 @@ Validation results appear in the stack detail → **Validation** tab. Status cha
 
 ## Upgrading
 
-Crucible runs database migrations automatically on startup. Upgrading is:
+Crucible runs database migrations automatically on startup. Configuration lives in the checkout (`deploy/caddy/Caddyfile`, `docker-compose.yml`), so update the checkout to the release tag first. Pulling images alone does not apply the Grafana gate.
 
 ```bash
+git fetch --tags && git checkout <tag>
 docker compose pull
 docker compose up -d
 ```
@@ -687,6 +687,16 @@ docker compose up -d
 Pull the new image first — the migration files are embedded in the binary, so the new image must be running before migrations are applied. Zero-downtime rolling upgrades are not yet supported — expect a few seconds of downtime during restart.
 
 **Before upgrading:** read the release notes for breaking changes to `.env` variables.
+
+A blank `CADDY_ACME_EMAIL` used to stop the bundled Caddy from starting. From v0.9.11 it starts with self-signed certificates from Caddy's local CA, and a set email works as before. There is nothing new to set: `docker-compose.yml` derives `CRUCIBLE_CADDY_TLS` from `CADDY_ACME_EMAIL`, so do not set `CRUCIBLE_CADDY_TLS` in `.env`.
+
+### Image path moved to the organisation
+
+From v0.10.0, the Compose files and default image settings use `ghcr.io/forged-in-feathers-technology`. Installs using the legacy `ghcr.io/ponack` path continue to receive every release with the same image digests.
+
+To move an existing install, update the checkout to pick up the Compose files. Update any `RUNNER_DEFAULT_IMAGE` in your `.env` and any per-stack runner image overrides that reference the legacy path. Migration 085 updates the runner image stored in Settings only when it exactly matches the old default.
+
+Use the organisation path to check image signatures and SBOM attestations, including when you pulled an image from the legacy path. See [Verifying images](security.md#verifying-images).
 
 ### Runner image refresh
 
@@ -708,7 +718,50 @@ runner image too old (contract none, need 2); pull <image>
 
 A per-stack custom `runner_image` without the label, or below the minimum, only gets a warning line in the run log and the run proceeds. Images built `FROM` the official runner inherit the label.
 
+### Pulumi state
+
+Crucible holds the state of a Pulumi stack unless you give it a backend of your own. There is nothing to configure beyond the passphrase.
+
+- **Default:** leave `PULUMI_BACKEND_URL` unset (or blank). The run reaches Crucible with its own short-lived job token; no storage credential enters the run.
+- **External backend:** set `PULUMI_BACKEND_URL`, plus the credentials it needs, as stack env vars or in a variable set. A stack env var wins over a variable set.
+- **Passphrase:** `PULUMI_CONFIG_PASSPHRASE` is required either way, as a secret env var. Keep it stable: state written with one passphrase cannot be read with another, and Crucible cannot recover it.
+
+Managed runs need a runner image with contract 3 or later, including pinned `RUNNER_DEFAULT_IMAGE` values, per-stack images and external agents. An older image fails the run instead of falling back to local state.
+
+The stack's **State** tab shows the current checkpoint and anything waiting for a decision.
+
+#### State left in MinIO by v0.9.10 and earlier
+
+Leave it where it is. On the stack's first managed run, a checkpoint under the default stack name (`crucible-<stackID>`) is copied into Crucible automatically; the original is not changed. An **instance admin** has to confirm the adoption on the State tab when it is doubtful: a custom `CRUCIBLE_PULUMI_STACK`, more than one candidate, a stack that has used another backend, or runs newer than the stored file. Old state that cannot be read or validated blocks the run until the file or storage access is repaired.
+
+If a stack has run before and no state can be found, the run stops. Upload an export, or have an administrator choose **Start empty** if you accept that earlier resources are no longer tracked and may be created again.
+
+#### Changing backends
+
+Crucible never copies state between backends. A run that would switch backend stops, and the State tab shows the proposed change for an administrator to approve. Approval covers that destination and that state revision only; if either changes, run again and review again. After approving, start a new preview and check it shows no unexpected changes before you confirm.
+
+**Crucible to external:**
+
+1. On the State tab, download the state (audited; the file holds every output and encrypted secret).
+2. In a checkout of the program, with the same passphrase: `pulumi login <backend URL>`, `pulumi stack init <stack name> --secrets-provider passphrase`, then `pulumi stack import --stack <stack name> --file <export>`. Delete the export afterwards.
+3. Set `PULUMI_BACKEND_URL` and its credentials on the stack and start a proposed run. Approve the switch, run again, and check the preview.
+
+**External to Crucible:**
+
+1. Export from the external backend with `pulumi stack export`.
+2. If Crucible holds no state for the stack, upload the export on the State tab with its project and stack name. The next run needs no further approval.
+3. If Crucible still holds a checkpoint from before the stack moved out, it cannot be overwritten by an upload. Approving the switch returns to that exact checkpoint, which does not include anything done on the external backend. Compare them first.
+4. Remove `PULUMI_BACKEND_URL` and start a proposed run. If the stack has run before and you uploaded nothing, approving the switch is not enough: the next run stops because the state is missing, and an administrator has to choose **Start empty** on the State tab. Resources created on the external backend are then not tracked, so upload an export unless there are none.
+
+#### Blocked applies
+
+- **Changed state:** an apply is refused if state changed since its preview. Start a new run.
+- **Interrupted operations:** check the cloud account, import or delete anything orphaned, acknowledge on the State tab, then run a new preview.
+- **External apply not confirmed stopped:** canceling a run does not stop its container, and an external backend's credentials outlive Crucible's token. Until Crucible has evidence that the container stopped, the stack cannot switch backend or start another apply. The built-in worker and current agents report this themselves. After the run's deadline, or for an older agent that cannot report it, check the runner host, then use **I have checked it stopped** on the State tab. Upgrade agents to avoid doing this after every external apply.
+
 ### Move Pulumi state out of MinIO
+
+> These are the v0.9.11 instructions, when every Pulumi stack needed its own backend. Later releases hold state for you again: see [Pulumi state](#pulumi-state). You only need the steps below to move old state to a backend of your own.
 
 From v0.9.11, no run receives storage credentials and run containers cannot reach MinIO (the bundled `minio` service is no longer on the runner network). A Pulumi stack therefore needs its own state backend: set `PULUMI_BACKEND_URL` (and the credentials that backend needs) as stack env vars. A Pulumi run without it stops before it clones the repository, with this line:
 
@@ -763,7 +816,7 @@ pulumi stack ls
 
 ### Rotate MinIO credentials
 
-Up to v0.9.10, Pulumi runs on the built-in worker received the MinIO root credentials (`MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`) in their environment and could reach MinIO over the runner network. If any Pulumi stack ever ran on the built-in worker, treat the MinIO root key as exposed and rotate it. OpenTofu, Terraform and Ansible runs, and external agents, did not receive it by this path. Do the rotation after [moving Pulumi state out of MinIO](#move-pulumi-state-out-of-minio).
+From v0.4.9 to v0.9.10, Pulumi runs on the built-in worker received the MinIO root credentials (`MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`) in their environment and could reach MinIO over the runner network. If any Pulumi stack ever ran on the built-in worker, treat the MinIO root key as exposed and rotate it. OpenTofu, Terraform and Ansible runs, and external agents, did not receive it by this path. Do the rotation after [moving Pulumi state out of MinIO](#move-pulumi-state-out-of-minio).
 
 MinIO reads its root credentials from `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` on every start, so rotating means changing them and restarting MinIO. Existing buckets and objects are kept. In this stack `MINIO_ROOT_PASSWORD` is `MINIO_SECRET_KEY` and `MINIO_ROOT_USER` is `MINIO_ACCESS_KEY`, and the API and worker read the same two values, so all three services must change together:
 
@@ -961,7 +1014,37 @@ restore the state as above. Pull the current runner image to get the readable me
 
 ## Monitoring
 
-Crucible ships Prometheus and Grafana. Access Grafana at `/grafana` (default credentials in `.env`).
+Crucible ships Prometheus and Grafana. Open Grafana at `/grafana` while signed in to Crucible; see [Grafana access](#grafana-access).
+
+### Grafana access
+
+Grafana serves dashboards (stack names, run counts, metrics), so it must not be readable without signing in.
+
+- **The gate.** Every request under `/grafana/` is checked against your Crucible session. The check uses a cookie named `crucible_grafana`, scoped to `/grafana`, set when you sign in, renewed when your session refreshes and cleared when you sign out. Any signed-in user can open Grafana. Without the cookie, assets and API calls get `401`, and opening Grafana in a new tab sends you through sign-in and back.
+- **Grafana's own login is off.** The compose file turns off Grafana's login form, basic auth and initial admin creation, and sets no admin user or password. A new install has no Grafana admin at all, and an existing install's old password stops working after the upgrade.
+- **External proxies must apply the gate.** The bundled Caddy does it for you. If you run your own Caddy, nginx or Traefik, copy the gate from [`deploy/proxy-examples`](../deploy/proxy-examples/README.md#grafana-access-gate-required), or Grafana is anonymously readable by anyone who can reach it.
+- **Keep `CRUCIBLE_GRAFANA_EXPOSE` at `127.0.0.1`** unless your proxy runs on another host. Setting it to `0.0.0.0` publishes Grafana with no gate, so anyone on your network can read it anonymously unless a firewall limits that port to the proxy host.
+- **Grafana is pinned** to version 13.4 (and Prometheus to v3.17.0), so a new major version cannot change these settings.
+
+**Admin work (existing installs).** Grafana's admin tasks use its command line inside the container. To set an admin password on a volume that already has the old admin:
+
+```bash
+docker compose exec grafana grafana cli admin reset-admin-password '<a new strong password>'
+```
+
+Make a password with `openssl rand -base64 24`. The old password cannot be used while the login is off, and the reset replaces it anyway. Crucible never resets it for you on upgrade. On a fresh volume there is no admin, and the command prints "Admin user cannot be found".
+
+**Turning Grafana's login back on.** Only do this with your own strong password. Put this in `docker-compose.override.yml` next to `docker-compose.yml`:
+
+```yaml
+services:
+  grafana:
+    environment:
+      GF_AUTH_DISABLE_LOGIN_FORM: "false"
+      GF_AUTH_BASIC_ENABLED: "true"
+```
+
+Then run the reset command above (for a volume that already has the admin) and `docker compose up -d grafana`. On a fresh volume there is no admin to reset. Before the first start, also add `GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "false"` and `GF_SECURITY_ADMIN_PASSWORD: "<your strong password>"` to the same override file. Grafana rejects weak passwords.
 
 ### Key metrics
 
@@ -1011,11 +1094,25 @@ To rotate a compromised token: click **Rotate token** on the pool row. The old t
 
 ### Running the agent
 
-The agent is a standalone binary published as a Docker image. It requires Docker socket access on the host.
+The agent is published as the image `ghcr.io/forged-in-feathers-technology/crucible-agent`. It is **amd64 only**. It is a distroless image that runs as a non-root user, and it needs access to the Docker socket on its host. The compose files grant that access by adding the group that owns the socket (`group_add`), which you set as `DOCKER_GID`:
 
-The agent ships as a Docker image and has its own config file (`.env.agent`) that is entirely separate from the main Crucible stack's `.env`. Copy `.env.agent.example` to `.env.agent` on the target host and fill in the three required values.
+```bash
+stat -c '%g' /var/run/docker.sock
+```
+
+Without `DOCKER_GID` the compose files use `999`. Hosts differ, so always set it.
+
+The agent has its own config file (`.env.agent`) that is entirely separate from the main Crucible stack's `.env`. Copy `.env.agent.example` to `.env.agent` on the target host and fill in the three required values.
 
 Find your org ID in **Settings → General** or from the URL of any stack page.
+
+Check the published agent version with:
+
+```bash
+docker run --rm ghcr.io/forged-in-feathers-technology/crucible-agent:latest --version
+```
+
+See [Verifying images](security.md#verifying-images) for signature verification.
 
 #### Option A — Separate host (recommended for isolation)
 
@@ -1023,23 +1120,43 @@ Copy `docker-compose.agent.yml` and `.env.agent.example` from the Crucible repo 
 
 ```bash
 cp .env.agent.example .env.agent
-# Set CRUCIBLE_API_URL, CRUCIBLE_ORG_ID, CRUCIBLE_POOL_TOKEN
+# Set CRUCIBLE_API_URL, CRUCIBLE_ORG_ID, CRUCIBLE_POOL_TOKEN in .env.agent.
+# Set DOCKER_GID in .env.agent to the group printed by this command.
+stat -c '%g' /var/run/docker.sock
 
-docker compose -f docker-compose.agent.yml up -d
+docker compose --env-file .env.agent -f docker-compose.agent.yml up -d
 ```
 
-Runner containers spawned by the agent reach the Crucible API via `CRUCIBLE_API_URL` over the network — no special Docker network setup is required.
+`--env-file` supplies `DOCKER_GID` when Compose evaluates `group_add`. Both the agent and its runner containers must be able to reach `CRUCIBLE_API_URL`. Use an HTTPS URL in production. Set `RUNNER_API_URL` if runner containers need a different callback URL.
 
 #### Option B — Same host as Crucible
 
 The main `docker-compose.yml` includes a `worker-agent` profile that adds the agent as a service on the existing `backend` and `runner` networks. `CRUCIBLE_API_URL` is overridden automatically to the internal `http://crucible-api:8080` service name.
 
-```bash
-cp .env.agent.example .env.agent
-# Set CRUCIBLE_ORG_ID and CRUCIBLE_POOL_TOKEN (CRUCIBLE_API_URL is set automatically)
+1. Copy the agent config and set `CRUCIBLE_ORG_ID` and `CRUCIBLE_POOL_TOKEN` in it (`CRUCIBLE_API_URL` is set automatically):
 
-docker compose --profile worker-agent up -d crucible-agent
-```
+   ```bash
+   cp .env.agent.example .env.agent
+   ```
+
+2. In the main stack's `.env`, set `DOCKER_GID` to the number this prints:
+
+   ```bash
+   stat -c '%g' /var/run/docker.sock
+   ```
+
+3. Create the runner network if you have not already (the main install creates it too):
+
+   ```bash
+   docker network create crucible-runner
+   ```
+
+4. Start the agent and check its log. It shows `crucible-agent starting` with its version:
+
+   ```bash
+   docker compose --profile worker-agent up -d crucible-agent
+   docker compose logs crucible-agent
+   ```
 
 #### Agent environment variables
 
@@ -1051,7 +1168,9 @@ docker compose --profile worker-agent up -d crucible-agent
 | `CRUCIBLE_CAPACITY` | `3` | Maximum number of runs this agent process executes concurrently |
 | `CRUCIBLE_POLL_INTERVAL` | `5s` | How often to poll for new work (Go duration string, e.g. `10s`) |
 | `RUNNER_JOB_TIMEOUT_MINUTES` | `60` | Hard timeout per run |
-| `RUNNER_DEFAULT_IMAGE` | *(server default)* | Override the default runner image for all runs on this agent |
+| `DOCKER_GID` | `999` | Docker socket group ID, used by Compose to grant the agent access |
+| `RUNNER_DEFAULT_IMAGE` | `ghcr.io/forged-in-feathers-technology/crucible-iap-runner:latest` | Image used when the stack has no runner image override |
+| `RUNNER_API_URL` | `CRUCIBLE_API_URL` | Callback URL used by runner containers |
 | `RUNNER_NETWORK` | *(Docker default)* | Docker network name to attach runner containers to |
 | `RUNNER_MEMORY_LIMIT` | *(unlimited)* | Docker memory limit for runner containers (e.g. `2g`) |
 | `RUNNER_CPU_LIMIT` | *(unlimited)* | Docker CPU quota for runner containers (e.g. `1.5`) |
@@ -1142,6 +1261,11 @@ Crucible publishes signals; the operator chooses policy. A reasonable starting p
 
 ## Troubleshooting
 
+| Worker agent symptom | What to check |
+| --- | --- |
+| Agent exits at startup because it cannot reach the Docker socket | Set `DOCKER_GID` to the socket's numeric group. For a standalone agent, start Compose with `--env-file .env.agent`. |
+| A run fails when reading or writing state | Check that runner containers can reach `CRUCIBLE_API_URL`, or `RUNNER_API_URL` if you set it. |
+
 ### API keeps restarting
 
 Check logs:
@@ -1188,7 +1312,7 @@ docker network ls | grep crucible-runner
 
 Verify Prometheus is scraping:
 
-- Open `https://crucible.example.com/grafana`
+- Open `https://crucible.example.com/grafana`. A JSON `unauthorized` in a panel means the Grafana gate cookie expired; reload the Monitoring page or sign in again
 - Go to **Explore** → select **Prometheus** datasource → query `up`
 - If no data, check: `docker compose logs prometheus`
 

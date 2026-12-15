@@ -4,13 +4,24 @@
 	import { page } from '$app/stores';
 	import { auth } from '$lib/stores/auth.svelte';
 	import { decodeJWTPayload } from '$lib/jwt';
+	import { tryRefresh } from '$lib/api/client';
+	import { isHardNavigation, safeNext } from '$lib/safe-next';
 
-	let next = $derived($page.url.searchParams.get('next') || '/stacks');
+	let next = $derived(safeNext($page.url.searchParams.get('next')));
 	let authConfig = $state({ oidc: false, local: false });
 	let email = $state('');
 	let password = $state('');
 	let error = $state('');
 	let loading = $state(false);
+
+	// /grafana is not a SvelteKit route, so it needs a full page load.
+	function go(target: string) {
+		if (isHardNavigation(target)) {
+			window.location.assign(target);
+		} else {
+			goto(target, { replaceState: true });
+		}
+	}
 
 	onMount(async () => {
 		try {
@@ -24,9 +35,20 @@
 		} catch {
 			authConfig = { oidc: true, local: true };
 		}
+
+		// A valid refresh cookie means no sign-in is needed: go straight to the target.
+		if ($page.url.searchParams.has('next') && (await tryRefresh())) {
+			go(next);
+		}
 	});
 
 	function loginSSO() {
+		// The SSO round trip loses the query string; the callback page reads this back.
+		try {
+			sessionStorage.setItem('crucible_login_next', next);
+		} catch {
+			// storage unavailable: the callback falls back to /stacks
+		}
 		window.location.href = '/auth/login';
 	}
 
@@ -53,7 +75,7 @@
 				is_admin: false,
 				is_instance_admin: payload.iadm ?? false
 			});
-			goto(next, { replaceState: true });
+			go(next);
 		} catch {
 			error = 'Something went wrong. Please try again.';
 		} finally {

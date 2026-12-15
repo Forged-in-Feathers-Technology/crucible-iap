@@ -44,6 +44,7 @@ type Handler struct {
 	oauth2             *oauth2.Config
 	instanceAdminEmail string
 	disablePersonalOrgs bool
+	grafanaKey          []byte
 }
 
 func NewHandler(cfg *config.Config, pool *pgxpool.Pool) *Handler {
@@ -52,6 +53,7 @@ func NewHandler(cfg *config.Config, pool *pgxpool.Pool) *Handler {
 		pool:                pool,
 		instanceAdminEmail:  cfg.InstanceAdminEmail,
 		disablePersonalOrgs: cfg.DisablePersonalOrgs,
+		grafanaKey:          deriveGrafanaKey(cfg.SecretKey),
 	}
 
 	if cfg.OIDCIssuerURL != "" {
@@ -226,6 +228,7 @@ func (h *Handler) Callback(c echo.Context) error {
 	}
 
 	h.setRefreshCookie(c, refreshToken)
+	h.setGrafanaCookie(c, userID)
 
 	// Redirect the browser to the UI callback page with access token only.
 	// The refresh token is delivered via httpOnly cookie set above.
@@ -275,6 +278,9 @@ func (h *Handler) Refresh(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to issue token")
 	}
 
+	// Refresh reissues the gate cookie so Grafana access follows the session (D-03).
+	h.setGrafanaCookie(c, userID)
+
 	return c.JSON(http.StatusOK, map[string]string{
 		"access_token": accessToken,
 		"token_type":   "Bearer",
@@ -283,6 +289,7 @@ func (h *Handler) Refresh(c echo.Context) error {
 
 func (h *Handler) Logout(c echo.Context) error {
 	h.clearRefreshCookie(c)
+	h.clearGrafanaCookie(c)
 	return c.NoContent(http.StatusNoContent)
 }
 
@@ -311,6 +318,11 @@ func JWTMiddleware(secretKey string) echo.MiddlewareFunc {
 				return []byte(secretKey), nil
 			}, jwt.WithValidMethods([]string{"HS256"}))
 			if err != nil {
+				return echo.NewHTTPError(http.StatusUnauthorized, "invalid token")
+			}
+			// Access tokens carry no aud, while refresh, runner and gate tokens each carry
+			// one and must never authenticate an API request (D-03; owner decided broad on 2026-12-12).
+			if len(claims.Audience) > 0 {
 				return echo.NewHTTPError(http.StatusUnauthorized, "invalid token")
 			}
 
@@ -544,6 +556,7 @@ func (h *Handler) respondWithTokens(c echo.Context, userID, orgID, email, name s
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to issue refresh token")
 	}
 	h.setRefreshCookie(c, refreshToken)
+	h.setGrafanaCookie(c, userID)
 	return c.JSON(http.StatusOK, map[string]string{
 		"access_token": accessToken,
 		"token_type":   "Bearer",

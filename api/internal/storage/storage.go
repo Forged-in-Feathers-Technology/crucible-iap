@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/minio/minio-go/v7"
@@ -107,6 +108,68 @@ func (c *Client) GetStateVersion(ctx context.Context, stackID, versionID string)
 		return nil, err
 	}
 	return data, nil
+}
+
+// ErrLegacyPulumiTooLarge marks a present object that exceeds the checkpoint limit.
+var ErrLegacyPulumiTooLarge = errors.New("legacy Pulumi object exceeds size limit")
+
+// LegacyPulumiObject contains one exact read and its matching object metadata.
+type LegacyPulumiObject struct {
+	Data         []byte
+	LastModified time.Time
+	VersionID    string
+	ETag         string
+}
+
+// ReadLegacyPulumi reads an internally generated legacy state key. A nil
+// result means a missing key in a verified state bucket. Reads that lose a
+// race with a replacement or deletion never turn into a missing result.
+func (c *Client) ReadLegacyPulumi(ctx context.Context, key string, limit int64) (*LegacyPulumiObject, error) {
+	info, err := c.mc.StatObject(ctx, c.bucketState, key, minio.StatObjectOptions{})
+	if err != nil {
+		if minio.ToErrorResponse(err).Code == "NoSuchKey" {
+			// S3 HEAD responses can omit the error body, causing the client
+			// to infer NoSuchKey even when the bucket itself is unavailable.
+			exists, bucketErr := c.mc.BucketExists(ctx, c.bucketState)
+			if bucketErr == nil && exists {
+				return nil, nil
+			}
+		}
+		return nil, errors.New("legacy Pulumi object metadata unavailable")
+	}
+	if info.Size > limit {
+		return nil, ErrLegacyPulumiTooLarge
+	}
+	opts := minio.GetObjectOptions{VersionID: info.VersionID}
+	if err := opts.SetMatchETag(info.ETag); err != nil {
+		return nil, errors.New("legacy Pulumi object has no stable identity")
+	}
+	core := minio.Core{Client: c.mc}
+	body, got, _, err := core.GetObject(ctx, c.bucketState, key, opts)
+	if err != nil {
+		return nil, errors.New("legacy Pulumi object read failed")
+	}
+	defer body.Close()
+	if !sameLegacyObject(info, got) {
+		return nil, errors.New("legacy Pulumi object changed during read")
+	}
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return nil, errors.New("legacy Pulumi object read failed")
+	}
+	if int64(len(data)) > limit {
+		return nil, ErrLegacyPulumiTooLarge
+	}
+	latest, err := c.mc.StatObject(ctx, c.bucketState, key, minio.StatObjectOptions{})
+	if err != nil || int64(len(data)) != info.Size || !sameLegacyObject(info, latest) {
+		return nil, errors.New("legacy Pulumi object changed during read")
+	}
+	return &LegacyPulumiObject{Data: data, LastModified: info.LastModified, VersionID: info.VersionID, ETag: info.ETag}, nil
+}
+
+func sameLegacyObject(a, b minio.ObjectInfo) bool {
+	return !a.LastModified.IsZero() && a.LastModified.Equal(b.LastModified) &&
+		a.ETag == b.ETag && a.VersionID == b.VersionID && a.Size == b.Size
 }
 
 // ── Plan artifacts ────────────────────────────────────────────────────────────
@@ -284,11 +347,13 @@ func (c *Client) PutProviderCache(ctx context.Context, orgID, rel string, r io.R
 
 // ── Object key helpers ────────────────────────────────────────────────────────
 
-func stateKey(stackID string) string                        { return stackID + "/terraform.tfstate" }
-func stateVersionKey(stackID, versionID string) string      { return stackID + "/versions/" + versionID + ".json" }
-func planKey(runID string) string                           { return "plans/" + runID + ".tfplan" }
-func planJSONKey(runID string) string                       { return "plans/" + runID + ".json" }
-func logKey(runID string) string                            { return "logs/" + runID + ".log" }
+func stateKey(stackID string) string { return stackID + "/terraform.tfstate" }
+func stateVersionKey(stackID, versionID string) string {
+	return stackID + "/versions/" + versionID + ".json"
+}
+func planKey(runID string) string     { return "plans/" + runID + ".tfplan" }
+func planJSONKey(runID string) string { return "plans/" + runID + ".json" }
+func logKey(runID string) string      { return "logs/" + runID + ".log" }
 
 func ModuleKey(namespace, name, provider, version string) string {
 	return fmt.Sprintf("registry/%s/%s/%s/%s.tar.gz", namespace, name, provider, version)

@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "dependencies": {
+    "@pulumi/pulumi": "3.154.0"
+  }
+}

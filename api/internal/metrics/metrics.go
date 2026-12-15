@@ -83,6 +83,12 @@ func Middleware() echo.MiddlewareFunc {
 			err := next(c)
 			duration := time.Since(start).Seconds()
 
+			// The Grafana gate check runs once per Grafana asset; counting it would swamp
+			// the request-rate panel on the very Monitoring page that triggers it.
+			if c.Path() == "/auth/grafana-check" {
+				return err
+			}
+
 			status := c.Response().Status
 			if err != nil {
 				if he, ok := err.(*echo.HTTPError); ok {

@@ -29,17 +29,38 @@ import (
 	"github.com/ponack/crucible-iap/internal/runner"
 )
 
+// version is set at build time with -ldflags "-X main.version=<tag>".
+var version = "dev"
+
+// defaultRunnerImage is used when RUNNER_DEFAULT_IMAGE is unset. The server's
+// claim response carries only a per-stack image, which is empty by default, so
+// without this the agent would have no image to start a run in.
+const defaultRunnerImage = "ghcr.io/forged-in-feathers-technology/crucible-iap-runner:latest"
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--version" {
+		fmt.Println("crucible-agent " + version)
+		return
+	}
+
 	apiURL := mustEnv("CRUCIBLE_API_URL")
 	orgID := mustEnv("CRUCIBLE_ORG_ID")
 	token := mustEnv("CRUCIBLE_POOL_TOKEN")
 	capacity, pollInterval := loadAgentSettings()
 
-	slog.Info("crucible-agent starting", "api_url", apiURL, "org_id", orgID, "capacity", capacity)
+	slog.Info("crucible-agent starting", "api_url", apiURL, "org_id", orgID, "capacity", capacity, "version", version)
 
 	r, err := runner.New(loadRunnerConfig())
 	if err != nil {
 		slog.Error("failed to connect to Docker", "err", err)
+		os.Exit(1)
+	}
+
+	pingCtx, pingCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	err = r.Ping(pingCtx)
+	pingCancel()
+	if err != nil {
+		slog.Error("Docker socket is not reachable: set DOCKER_GID to the group that owns /var/run/docker.sock and add it to the container with group_add", "err", err)
 		os.Exit(1)
 	}
 
@@ -66,7 +87,7 @@ func loadAgentSettings() (capacity int, pollInterval time.Duration) {
 }
 
 func loadRunnerConfig() *config.Config {
-	c := &config.Config{RunnerJobTimeoutMinutes: 60}
+	c := &config.Config{RunnerJobTimeoutMinutes: 60, RunnerDefaultImage: defaultRunnerImage}
 	if s := os.Getenv("RUNNER_JOB_TIMEOUT_MINUTES"); s != "" {
 		if n, err := strconv.Atoi(s); err == nil {
 			c.RunnerJobTimeoutMinutes = n
@@ -85,6 +106,17 @@ func loadRunnerConfig() *config.Config {
 		c.RunnerCPULimit = cpu
 	}
 	return c
+}
+
+// runnerAPIURL returns the URL runner containers use to call back to the API.
+// The server's RUNNER_API_URL is the built-in runner's internal address, which a
+// separate agent host cannot resolve, so the agent relies on the URL it reached
+// the API on itself, or on its own RUNNER_API_URL when that differs.
+func runnerAPIURL(agentURL string) string {
+	if u := os.Getenv("RUNNER_API_URL"); u != "" {
+		return u
+	}
+	return agentURL
 }
 
 func runLoop(ctx context.Context, apiURL, orgID, token string, r *runner.Runner, capacity int, pollInterval time.Duration) {
@@ -147,6 +179,8 @@ type jobSpec struct {
 	VCSToken     string   `json:"vcs_token,omitempty"`
 	JobToken     string   `json:"job_token"`
 	APIURL       string   `json:"api_url"`
+
+	ManagedPulumi bool `json:"managed_pulumi,omitempty"`
 }
 
 // ── API helpers ───────────────────────────────────────────────────────────────
@@ -193,8 +227,15 @@ func sendLog(ctx context.Context, apiURL, orgID, token, runID string, data []byt
 	resp.Body.Close()
 }
 
-func finish(ctx context.Context, apiURL, orgID, token, runID string, success bool, errMsg string) {
-	body, _ := json.Marshal(map[string]any{"success": success, "error": errMsg})
+type finishReport struct {
+	Success          bool   `json:"success"`
+	ErrorMsg         string `json:"error"`
+	ContainerStopped bool   `json:"container_stopped,omitempty"`
+	JobToken         string `json:"job_token,omitempty"`
+}
+
+func finish(ctx context.Context, apiURL, orgID, token, runID string, report finishReport) {
+	body, _ := json.Marshal(report)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost,
 		apiURL+"/api/v1/agent/runs/"+runID+"/finish", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -214,7 +255,6 @@ func executeRun(ctx context.Context, apiURL, orgID, token string, r *runner.Runn
 	log := slog.With("run_id", spec.RunID, "run_type", spec.RunType)
 	log.Info("executing run")
 
-	// Internal callback URL: agent uses the api_url from the spec (set by server).
 	// Build runner spec — env from server already includes decrypted secrets.
 	rspec := runner.JobSpec{
 		RunID:          spec.RunID,
@@ -222,7 +262,7 @@ func executeRun(ctx context.Context, apiURL, orgID, token string, r *runner.Runn
 		Tool:           spec.Tool,
 		RunnerImage:    spec.RunnerImage,
 		JobToken:       spec.JobToken,
-		APIURL:         spec.APIURL,
+		APIURL:         runnerAPIURL(apiURL), // not spec.APIURL: see runnerAPIURL
 		RepoURL:        spec.RepoURL,
 		RepoBranch:     spec.RepoBranch,
 		ProjectRoot:    spec.ProjectRoot,
@@ -232,13 +272,14 @@ func executeRun(ctx context.Context, apiURL, orgID, token string, r *runner.Runn
 		MemoryLimit:    os.Getenv("RUNNER_MEMORY_LIMIT"),
 		CPULimit:       os.Getenv("RUNNER_CPU_LIMIT"),
 		TimeoutMinutes: loadRunnerConfig().RunnerJobTimeoutMinutes,
+		ManagedPulumi:  spec.ManagedPulumi,
 		// MinIO not needed for external agents — state is managed by the server's MinIO.
 	}
 
 	var logBuf bytes.Buffer
 	logWriter := io.MultiWriter(&logBuf, os.Stdout)
 
-	runErr := r.Execute(ctx, rspec, logWriter)
+	stopped, runErr := r.ExecuteConfirmed(ctx, rspec, logWriter)
 	if runErr != nil {
 		fmt.Fprintf(logWriter, "\n[crucible-agent] run failed: %v\n", runErr)
 	}
@@ -246,13 +287,18 @@ func executeRun(ctx context.Context, apiURL, orgID, token string, r *runner.Runn
 	bg := context.Background()
 	sendLog(bg, apiURL, orgID, token, spec.RunID, logBuf.Bytes())
 
+	report := finishReport{Success: runErr == nil}
+	if stopped {
+		// The job credential proves which run this stop report belongs to.
+		report.ContainerStopped, report.JobToken = true, spec.JobToken
+	}
 	if runErr != nil {
 		log.Error("run failed", "err", runErr)
-		finish(bg, apiURL, orgID, token, spec.RunID, false, runErr.Error())
+		report.ErrorMsg = runErr.Error()
 	} else {
 		log.Info("run succeeded")
-		finish(bg, apiURL, orgID, token, spec.RunID, true, "")
 	}
+	finish(bg, apiURL, orgID, token, spec.RunID, report)
 }
 
 func mustEnv(key string) string {

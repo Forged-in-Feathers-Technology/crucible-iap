@@ -51,3 +51,31 @@ func TestRunEnv_ExtraEnvLast(t *testing.T) {
 		t.Fatalf("ExtraEnv must follow every CRUCIBLE_* entry: extra=%d lastCrucible=%d", firstExtra, lastCrucible)
 	}
 }
+
+func TestPulumiDestroyExecutionPhase(t *testing.T) {
+	for _, tc := range []struct{ tool, phase, intent, want string }{
+		{"pulumi", "apply", "destroy", "apply-destroy"},
+		{"pulumi", "destroy", "destroy", "destroy"},
+		{"pulumi", "apply", "tracked", "apply"},
+		{"opentofu", "apply", "destroy", "apply"},
+	} {
+		t.Run(tc.tool+"/"+tc.phase+"/"+tc.intent, func(t *testing.T) {
+			if got := ExecutionRunType(tc.tool, tc.phase, tc.intent); got != tc.want {
+				t.Fatalf("execution phase = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	spec := fullSpec("pulumi")
+	spec.RunType = "apply-destroy"
+	spec.ExtraEnv = []string{"CRUCIBLE_RUN_TYPE=apply", "STACK_VAR=fixture"}
+	var phases []string
+	for _, entry := range runEnv(spec) {
+		if value, ok := strings.CutPrefix(entry, "CRUCIBLE_RUN_TYPE="); ok {
+			phases = append(phases, value)
+		}
+	}
+	if len(phases) != 1 || phases[0] != "apply-destroy" {
+		t.Fatalf("runner env phases = %q, want only apply-destroy", phases)
+	}
+}

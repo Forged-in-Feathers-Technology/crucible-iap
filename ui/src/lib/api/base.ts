@@ -4,7 +4,19 @@ import { decodeJWTPayload } from '$lib/jwt';
 
 const BASE = '/api/v1';
 
-export async function request<T>(path: string, init: RequestInit = {}, retry = true): Promise<T> {
+// ApiError keeps the status so callers can react to a conflict.
+export class ApiError extends Error {
+	constructor(
+		message: string,
+		readonly status: number
+	) {
+		super(message);
+	}
+}
+
+// requestRaw adds auth and one silent refresh, and returns the successful
+// response untouched for callers that need its bytes.
+export async function requestRaw(path: string, init: RequestInit = {}, retry = true): Promise<Response> {
 	const headers: Record<string, string> = {
 		'Content-Type': 'application/json',
 		...(init.headers as Record<string, string>)
@@ -19,7 +31,7 @@ export async function request<T>(path: string, init: RequestInit = {}, retry = t
 	// Attempt silent token refresh on 401, once.
 	if (res.status === 401 && retry) {
 		const refreshed = await tryRefresh();
-		if (refreshed) return request<T>(path, init, false);
+		if (refreshed) return requestRaw(path, init, false);
 		auth.clear();
 		window.location.href = '/login';
 		throw new Error('Unauthorized');
@@ -33,9 +45,14 @@ export async function request<T>(path: string, init: RequestInit = {}, retry = t
 
 	if (!res.ok) {
 		const err = await res.json().catch(() => ({ error: res.statusText }));
-		throw new Error(err.error ?? 'Request failed');
+		throw new ApiError(err.error ?? 'Request failed', res.status);
 	}
 
+	return res;
+}
+
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+	const res = await requestRaw(path, init);
 	if (res.status === 204) return null as T;
 	return res.json() as Promise<T>;
 }

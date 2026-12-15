@@ -333,7 +333,7 @@
 					<label class="field-label" for="runner-image">Default runner image</label>
 					<input id="runner-image" class="field-input font-mono text-sm"
 						bind:value={runnerForm.runner_default_image}
-						placeholder="ghcr.io/ponack/crucible-iap-runner:latest" />
+						placeholder="ghcr.io/forged-in-feathers-technology/crucible-iap-runner:latest" />
 				</div>
 				<div class="grid grid-cols-2 gap-4">
 					<div class="space-y-1.5">

@@ -7,9 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	cerrdefs "github.com/containerd/errdefs"
 	"io"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,7 +38,7 @@ type JobSpec struct {
 	RepoURL        string
 	RepoBranch     string
 	ProjectRoot    string
-	RunType        string   // tracked | proposed | destroy
+	RunType        string   // tracked | proposed | destroy | apply | apply-destroy
 	VCSToken       string   // plaintext token for authenticated git clone; empty = public repo
 	ExtraEnv       []string // decrypted stack env vars as KEY=VALUE strings
 	MemoryLimit    string   // Docker memory limit, e.g. "2g" — overrides config default if non-empty
@@ -67,6 +69,8 @@ type JobSpec struct {
 	GenericTokenURL string
 	GenericClientID string
 	GenericScope    string
+	// ManagedPulumi means the server authorized Crucible-held Pulumi state.
+	ManagedPulumi bool
 }
 
 type Runner struct {
@@ -94,6 +98,15 @@ func New(cfg *config.Config) (*Runner, error) {
 	// image without the registry being a start-up dependency.
 	go r.startupRefresh(context.Background(), cfg.RunnerDefaultImage)
 	return r, nil
+}
+
+// Ping checks that the Docker daemon answers on the configured socket. The
+// client connects lazily, so New succeeds even when the socket is unreachable.
+func (r *Runner) Ping(ctx context.Context) error {
+	if _, err := r.docker.Ping(ctx); err != nil {
+		return fmt.Errorf("ping docker: %w", err)
+	}
+	return nil
 }
 
 // validateNetwork checks the configured runner network exists and logs an
@@ -184,6 +197,22 @@ func logline(w io.Writer, format string, args ...any) {
 	fmt.Fprintf(w, "[crucible] "+format+"\n", args...)
 }
 
+// ExecutionRunType distinguishes confirmed Pulumi destroys from updates.
+func ExecutionRunType(tool, phase, originalType string) string {
+	if tool == "pulumi" && phase == "apply" && originalType == "destroy" {
+		return "apply-destroy"
+	}
+	return phase
+}
+
+// JobPhase is the phase the managed Pulumi API trusts in runner job tokens.
+func JobPhase(execRunType string) string {
+	if execRunType == "apply" || execRunType == "apply-destroy" {
+		return "apply"
+	}
+	return "preview"
+}
+
 // runEnv builds the container environment for one run. ExtraEnv (decrypted
 // stack env vars) comes after Crucible's own CRUCIBLE_* entries so operators can
 // override tool behaviour without touching the image; OIDC entries come last.
@@ -204,19 +233,76 @@ func runEnv(spec JobSpec) []string {
 	if spec.ToolVersion != "" {
 		env = append(env, "CRUCIBLE_TOOL_VERSION="+spec.ToolVersion)
 	}
-	env = append(env, spec.ExtraEnv...)
+	extra := spec.ExtraEnv
+	switch {
+	case spec.ManagedPulumi:
+		extra = ManagedPulumiEnv(extra)
+	case spec.Tool == "pulumi":
+		extra = lastValueWins(extra, "PULUMI_BACKEND_URL", "CRUCIBLE_PULUMI_STACK")
+	}
+	for _, entry := range extra {
+		if spec.RunType == "apply-destroy" && strings.HasPrefix(entry, "CRUCIBLE_RUN_TYPE=") {
+			continue
+		}
+		env = append(env, entry)
+	}
 	env = append(env, oidcEnv(spec)...)
 	return env
+}
+
+// ManagedPulumiEnv drops the variables a stack must not set when Crucible holds
+// its state: a backend URL, and anything naming the API, the job or its token.
+func ManagedPulumiEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		switch key, _, _ := strings.Cut(entry, "="); key {
+		case "PULUMI_BACKEND_URL", "CRUCIBLE_API_URL", "CRUCIBLE_JOB_TOKEN", "CRUCIBLE_RUN_ID",
+			"CRUCIBLE_STACK_ID", "CRUCIBLE_TOOL", "CRUCIBLE_RUN_TYPE":
+		default:
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// lastValueWins keeps only the final entry of each named variable, so the
+// container sees the same value the server authorized.
+func lastValueWins(env []string, keys ...string) []string {
+	out := slices.Clone(env)
+	for _, key := range keys {
+		last := -1
+		for i, entry := range out {
+			if strings.HasPrefix(entry, key+"=") {
+				last = i
+			}
+		}
+		kept := out[:0]
+		for i, entry := range out {
+			if i == last || !strings.HasPrefix(entry, key+"=") {
+				kept = append(kept, entry)
+			}
+		}
+		out = kept
+	}
+	return out
 }
 
 // Execute spawns an ephemeral container for the given job and streams logs to w.
 // The container is automatically removed on exit (--rm equivalent).
 func (r *Runner) Execute(ctx context.Context, spec JobSpec, logWriter io.Writer) error {
+	_, err := r.ExecuteConfirmed(ctx, spec, logWriter)
+	return err
+}
+
+// ExecuteConfirmed is Execute that also reports whether the job container is
+// known not to be running. false means Docker could not confirm it.
+func (r *Runner) ExecuteConfirmed(ctx context.Context, spec JobSpec, logWriter io.Writer) (stopped bool, err error) {
+	stopped = true // until a container has been asked to start
 	if err := toolversion.Validate(spec.ToolVersion); err != nil {
 		// %q keeps control characters out of the run log. The value is reported,
 		// never fixed: legacy rows and agents are not rewritten (SEC-06).
 		logline(logWriter, "ERROR: invalid tool_version %q: fix or clear tool_version on the stack", spec.ToolVersion)
-		return fmt.Errorf("invalid tool_version %q: %w", spec.ToolVersion, err)
+		return true, fmt.Errorf("invalid tool_version %q: %w", spec.ToolVersion, err)
 	}
 	image := spec.RunnerImage
 	if image == "" {
@@ -251,9 +337,9 @@ func (r *Runner) Execute(ctx context.Context, spec JobSpec, logWriter io.Writer)
 		r.cfg.RunnerNetwork,
 	)
 	// Pull a missing or stale mutable image and enforce the runner contract.
-	if err := r.prepareImage(ctx, image, spec.RunnerImage == "", logWriter); err != nil {
+	if err := r.prepareImage(ctx, image, spec.RunnerImage == "", spec.ManagedPulumi, logWriter); err != nil {
 		logline(logWriter, "ERROR: %v", err)
-		return fmt.Errorf("prepare image: %w", err)
+		return true, fmt.Errorf("prepare image: %w", err)
 	}
 
 	logline(logWriter, "--- spawning container %s ---", containerName)
@@ -267,16 +353,18 @@ func (r *Runner) Execute(ctx context.Context, spec JobSpec, logWriter io.Writer)
 
 	containerID, err := r.createContainer(ctx, spec, image, containerName, env, logWriter)
 	if err != nil {
-		return err
+		return true, err
 	}
+	exited := false
 	defer func() {
-		_ = r.docker.ContainerRemove(context.Background(), containerID,
+		removeErr := r.docker.ContainerRemove(context.Background(), containerID,
 			container.RemoveOptions{Force: true})
+		stopped = exited || removeErr == nil || cerrdefs.IsNotFound(removeErr)
 	}()
 
 	if err := r.docker.ContainerStart(ctx, containerID, container.StartOptions{}); err != nil {
 		logline(logWriter, "ERROR: failed to start container: %v", err)
-		return fmt.Errorf("start container: %w", err)
+		return false, fmt.Errorf("start container: %w", err)
 	}
 
 	slog.Info("runner started", "container", containerName, "run_id", spec.RunID)
@@ -285,7 +373,8 @@ func (r *Runner) Execute(ctx context.Context, spec JobSpec, logWriter io.Writer)
 	if timeoutMins <= 0 {
 		timeoutMins = r.cfg.RunnerJobTimeoutMinutes
 	}
-	return r.streamAndWait(ctx, containerID, spec.RunID, timeoutMins, logWriter)
+	exited, err = r.streamAndWait(ctx, containerID, spec.RunID, timeoutMins, logWriter)
+	return exited, err
 }
 
 // createContainer creates (but does not start) the ephemeral job container,
@@ -349,7 +438,7 @@ func (r *Runner) createContainer(ctx context.Context, spec JobSpec, img, contain
 // cancel long-running infrastructure jobs. The River job ctx is still watched:
 // if it is cancelled (server shutdown) we cancel runCtx early so the log stream
 // is closed promptly.
-func (r *Runner) streamAndWait(ctx context.Context, containerID, runID string, timeoutMins int, logWriter io.Writer) error {
+func (r *Runner) streamAndWait(ctx context.Context, containerID, runID string, timeoutMins int, logWriter io.Writer) (exited bool, err error) {
 	runCtx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMins)*time.Minute)
 	defer cancel()
 
@@ -369,7 +458,7 @@ func (r *Runner) streamAndWait(ctx context.Context, containerID, runID string, t
 		Follow:     true,
 	})
 	if err != nil {
-		return fmt.Errorf("attach logs: %w", err)
+		return false, fmt.Errorf("attach logs: %w", err)
 	}
 	defer logs.Close()
 
@@ -383,17 +472,17 @@ func (r *Runner) streamAndWait(ctx context.Context, containerID, runID string, t
 	select {
 	case status := <-statusCh:
 		if status.StatusCode != 0 {
-			return fmt.Errorf("runner exited with code %d", status.StatusCode)
+			return true, fmt.Errorf("runner exited with code %d", status.StatusCode)
 		}
 	case err := <-errCh:
-		return fmt.Errorf("container wait: %w", err)
+		return false, fmt.Errorf("container wait: %w", err)
 	case <-runCtx.Done():
 		if ctx.Err() != nil {
-			return fmt.Errorf("run aborted: server shutting down")
+			return false, fmt.Errorf("run aborted: server shutting down")
 		}
-		return fmt.Errorf("run timed out after %d minutes", timeoutMins)
+		return false, fmt.Errorf("run timed out after %d minutes", timeoutMins)
 	}
-	return nil
+	return true, nil
 }
 
 func timeoutPtr(i int) *int { return &i }

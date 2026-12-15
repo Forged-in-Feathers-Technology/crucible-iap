@@ -1,7 +1,9 @@
 {
-	# Set email for Let's Encrypt production TLS.
-	# Leave blank to use self-signed certs (fine for internal/dev).
-	email {$CADDY_ACME_EMAIL}
+	# docker-compose.yml sets CRUCIBLE_CADDY_TLS from CADDY_ACME_EMAIL in .env:
+	# `email <address>` (Let's Encrypt certificates) when it is set, `local_certs`
+	# (self-signed certificates from Caddy's local CA, fine for internal and dev)
+	# when it is blank or missing. Set CADDY_ACME_EMAIL, never CRUCIBLE_CADDY_TLS.
+	{$CRUCIBLE_CADDY_TLS:local_certs}
 
 	# Uncomment to use a custom ACME server (e.g. Step-CA for internal PKI)
 	# acme_ca https://ca.internal/acme/acme/directory
@@ -24,9 +26,16 @@
 		reverse_proxy crucible-api:8080
 	}
 
-	# Grafana — proxied internally; /metrics is NOT proxied (scrape-only)
+	# Grafana — proxied internally; /metrics is NOT proxied (scrape-only).
+	# Every request needs a signed-in Crucible session: Caddy asks the API first,
+	# and the gate cookie is stripped so Grafana never sees it.
 	handle /grafana/* {
-		reverse_proxy grafana:3000
+		forward_auth crucible-api:8080 {
+			uri /auth/grafana-check
+		}
+		reverse_proxy grafana:3000 {
+			header_up -Cookie
+		}
 	}
 
 	# Everything else → SvelteKit UI
@@ -43,14 +52,11 @@
 		-Server
 	}
 
-	# Framing restrictions applied only to non-Grafana routes.
-	# Grafana panels are embedded as iframes on /monitoring, so X-Frame-Options
-	# and frame-ancestors must not be set on /grafana/* responses — the browser
-	# will refuse to render them if those headers are present.
+	# Grafana panels are embedded on /monitoring and need to allow framing.
+	# SvelteKit supplies the UI's Content-Security-Policy. Pass it through.
 	@notgrafana not path /grafana/*
 	header @notgrafana {
 		X-Frame-Options "DENY"
-		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 	}
 
 	log {

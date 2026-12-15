@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# ── Build stage ───────────────────────────────────────────────────────────────
+FROM golang:1.26-alpine AS builder
+
+# VERSION is injected by CI/CD: docker build --build-arg VERSION=v1.2.3
+ARG VERSION=dev
+
+WORKDIR /build
+
+COPY api/go.mod api/go.sum ./
+RUN go mod download
+
+COPY api/ .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
+    -ldflags="-s -w -X main.version=${VERSION}" \
+    -o /crucible-agent ./cmd/crucible-agent
+
+# ── Runtime stage ─────────────────────────────────────────────────────────────
+# Distroless static (CA certificates included, no shell, no package manager),
+# running as uid 65532. The container needs the host's docker group to use the
+# mounted socket: set group_add to the group that owns /var/run/docker.sock
+# (there is no shell here to detect it). amd64 only; arm64 is out of scope.
+FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+
+COPY --from=builder /crucible-agent /crucible-agent
+
+USER nonroot:nonroot
+ENTRYPOINT ["/crucible-agent"]

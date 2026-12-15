@@ -703,6 +703,8 @@ jobs:
           SHA: ${{ github.sha }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LEGACY_GHCR_TOKEN: ${{ secrets.LEGACY_GHCR_TOKEN }}
+          SOURCE_AUTHFILE: ${{ runner.temp }}/source-auth.json
+          DEST_AUTHFILE: ${{ runner.temp }}/legacy-auth.json
           API_REF: ${{ needs.install-test.outputs.api-ref }}
           UI_REF: ${{ needs.install-test.outputs.ui-ref }}
           RUNNER_REF: ${{ needs.install-test.outputs.runner-ref }}
@@ -718,11 +720,9 @@ jobs:
             echo '::warning::LEGACY_GHCR_TOKEN is not set; skipping edge legacy copy'; exit 0
           fi
           sudo apt-get update && sudo apt-get install -y skopeo
-          source_auth="$RUNNER_TEMP/source-auth.json"
-          dest_auth="$RUNNER_TEMP/legacy-auth.json"
-          printf '{}\n' > "$source_auth"; printf '{}\n' > "$dest_auth"
-          printf '%s' "$GH_TOKEN" | skopeo login --authfile "$source_auth" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
-          printf '%s' "$LEGACY_GHCR_TOKEN" | skopeo login --authfile "$dest_auth" --username ponack --password-stdin ghcr.io
+          printf '{}\n' > "$SOURCE_AUTHFILE"; printf '{}\n' > "$DEST_AUTHFILE"
+          printf '%s' "$GH_TOKEN" | skopeo login --authfile "$SOURCE_AUTHFILE" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          printf '%s' "$LEGACY_GHCR_TOKEN" | skopeo login --authfile "$DEST_AUTHFILE" --username ponack --password-stdin ghcr.io
           bash scripts/promote-images.sh legacy "$REF" "$SHA" "$API_REF" "$UI_REF" "$RUNNER_REF" "$AGENT_REF" "$TAGS_API" "$TAGS_UI" "$TAGS_RUNNER" "$TAGS_AGENT"
 
   legacy-report:

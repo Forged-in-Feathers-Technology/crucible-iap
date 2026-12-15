@@ -34,6 +34,8 @@ func NewControlHandler(pool *pgxpool.Pool) *ControlHandler {
 func (h *ControlHandler) Register(api *echo.Group, member echo.MiddlewareFunc) {
 	api.GET("/stacks/:id/pulumi-state", h.Status)
 	api.POST("/stacks/:id/pulumi-state/acknowledge", h.Acknowledge, member)
+	api.GET("/stacks/:id/pulumi-state/checkpoint", h.Download)
+	api.PUT("/stacks/:id/pulumi-state/checkpoint", h.Upload)
 }
 
 type pendingOperation struct {
@@ -43,6 +45,7 @@ type pendingOperation struct {
 
 type capabilities struct {
 	Acknowledge bool `json:"acknowledge"`
+	Transfer    bool `json:"transfer"`
 }
 
 type stateStatus struct {
@@ -64,42 +67,54 @@ type operator struct {
 	canConfirm     bool
 }
 
-// authorize mirrors who may confirm an apply: org member or above, and on the
-// stack anything but viewer. Service accounts are judged by their token role.
-func (h *ControlHandler) authorize(c echo.Context) (operator, error) {
-	ctx := c.Request().Context()
-	op := operator{stackID: c.Param("id")}
+// stackOperator identifies the caller and requires a Pulumi stack in the
+// active org. saRole is set only for service accounts.
+func (h *ControlHandler) stackOperator(c echo.Context) (op operator, saRole string, err error) {
+	op.stackID = c.Param("id")
 	op.orgID, _ = c.Get("orgID").(string)
 	userID, _ := c.Get("userID").(string)
 
 	var found bool
-	err := h.pool.QueryRow(ctx, `
+	err = h.pool.QueryRow(c.Request().Context(), `
 		SELECT EXISTS (SELECT 1 FROM stacks WHERE id::text = $1 AND org_id::text = $2 AND tool = 'pulumi')
 	`, op.stackID, op.orgID).Scan(&found)
 	if err != nil {
-		return op, controlError("check stack", err)
+		return op, "", controlError("check stack", err)
 	}
 	if !found || userID == "" {
-		return op, echo.NewHTTPError(http.StatusNotFound, "stack not found")
+		return op, "", echo.NewHTTPError(http.StatusNotFound, "stack not found")
 	}
-	if saRole, ok := c.Get("saRole").(string); ok && saRole != "" {
+	if saRole, _ = c.Get("saRole").(string); saRole != "" {
 		op.serviceAccount = strings.TrimPrefix(userID, "sa:")
-		op.canConfirm = saRole == "member" || saRole == "admin"
-		return op, nil
+		return op, saRole, nil
 	}
-
 	op.actorID = userID
-	role, err := access.StackRole(ctx, h.pool, op.stackID, userID, op.orgID)
+	return op, "", nil
+}
+
+// authorize mirrors who may confirm an apply: org member or above, and on the
+// stack anything but viewer. Service accounts are judged by their token role.
+func (h *ControlHandler) authorize(c echo.Context) (operator, string, error) {
+	op, saRole, err := h.stackOperator(c)
+	if err != nil {
+		return op, saRole, err
+	}
+	if saRole != "" {
+		op.canConfirm = saRole == "member" || saRole == "admin"
+		return op, saRole, nil
+	}
+	ctx := c.Request().Context()
+	role, err := access.StackRole(ctx, h.pool, op.stackID, op.actorID, op.orgID)
 	if err != nil || role == "" {
-		return op, echo.NewHTTPError(http.StatusForbidden, "insufficient permissions for this stack")
+		return op, "", echo.NewHTTPError(http.StatusForbidden, "insufficient permissions for this stack")
 	}
 	var orgRole string
 	if err := h.pool.QueryRow(ctx, `SELECT role FROM organization_members WHERE org_id = $1 AND user_id = $2`,
-		op.orgID, userID).Scan(&orgRole); err != nil {
-		return op, controlError("check membership", err)
+		op.orgID, op.actorID).Scan(&orgRole); err != nil {
+		return op, "", controlError("check membership", err)
 	}
 	op.canConfirm = role != "viewer" && (orgRole == "member" || orgRole == "admin")
-	return op, nil
+	return op, "", nil
 }
 
 func controlError(step string, err error) error {
@@ -109,11 +124,15 @@ func controlError(step string, err error) error {
 
 // Status reports revision and blocks without exposing resources, outputs or secrets.
 func (h *ControlHandler) Status(c echo.Context) error {
-	op, err := h.authorize(c)
+	op, saRole, err := h.authorize(c)
 	if err != nil {
 		return err
 	}
-	out := stateStatus{Capabilities: capabilities{Acknowledge: op.canConfirm}}
+	transfer, err := h.canTransfer(c.Request().Context(), op, saRole)
+	if err != nil {
+		return controlError("check transfer permission", err)
+	}
+	out := stateStatus{Capabilities: capabilities{Acknowledge: op.canConfirm, Transfer: transfer}}
 	var revision int64
 	var compressed []byte
 	err = h.pool.QueryRow(c.Request().Context(), `
@@ -168,7 +187,7 @@ type acknowledgement struct {
 // Acknowledge drops reviewed blocks. It changes only Crucible's record and
 // starts no cloud operation.
 func (h *ControlHandler) Acknowledge(c echo.Context) error {
-	op, err := h.authorize(c)
+	op, _, err := h.authorize(c)
 	if err != nil {
 		return err
 	}

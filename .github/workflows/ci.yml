@@ -130,7 +130,7 @@ jobs:
     name: Sign CLI checksums
     runs-on: ubuntu-latest
     needs: [cli]
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.repository == 'Forged-in-Feathers-Technology/crucible-iap' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     permissions:
       id-token: write
     steps:
@@ -339,15 +339,28 @@ jobs:
       - name: Linked docker/docker packages are client-side only
         run: bash scripts/check-docker-deps.sh
 
+  promotion-test:
+    name: Image promotion tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5.0.1
+        with:
+          persist-credentials: false
+      - name: Install skopeo
+        run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Test promotion against a disposable registry
+        run: bash scripts/test-promote-images.sh
+
   docker:
     name: Docker
     runs-on: ubuntu-latest
     needs: [api, ui, lint, vuln]
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.repository == 'Forged-in-Feathers-Technology/crucible-iap' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     permissions:
       contents: read
       packages: write
-      id-token: write
     outputs:
       api-digest: ${{ steps.build-api.outputs.digest }}
       ui-digest: ${{ steps.build-ui.outputs.digest }}
@@ -360,7 +373,7 @@ jobs:
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5.0.1
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Resolve version
@@ -434,8 +447,7 @@ jobs:
         with:
           context: .
           file: deploy/Dockerfile.api
-          push: true
-          tags: ${{ steps.meta-api.outputs.tags }}
+          outputs: type=image,name=ghcr.io/forged-in-feathers-technology/crucible-iap-api,push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta-api.outputs.labels }}
           build-args: VERSION=${{ steps.version.outputs.value }}
           cache-from: type=gha
@@ -447,8 +459,7 @@ jobs:
         with:
           context: .
           file: deploy/Dockerfile.ui
-          push: true
-          tags: ${{ steps.meta-ui.outputs.tags }}
+          outputs: type=image,name=ghcr.io/forged-in-feathers-technology/crucible-iap-ui,push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta-ui.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -459,8 +470,7 @@ jobs:
         with:
           context: runner
           file: runner/Dockerfile
-          push: true
-          tags: ${{ steps.meta-runner.outputs.tags }}
+          outputs: type=image,name=ghcr.io/forged-in-feathers-technology/crucible-iap-runner,push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta-runner.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -474,71 +484,57 @@ jobs:
           context: .
           file: deploy/Dockerfile.agent
           platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta-agent.outputs.tags }}
+          outputs: type=image,name=ghcr.io/forged-in-feathers-technology/crucible-agent,push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta-agent.outputs.labels }}
           build-args: VERSION=${{ steps.version.outputs.value }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  # Temporary: the repo moved from ponack to Forged-in-Feathers-Technology, but
-  # container packages do not move with a repository. Installs created before the
-  # move still pull ghcr.io/ponack/*, so copy each published tag (API, UI, runner
-  # and agent) there for a few releases. Deliberately not a dependency of `release`: a legacy-copy failure
-  # must be visible, but must not block the release itself.
-  legacy-images:
-    name: Copy images to legacy registry path
+  install-test:
+    name: Fresh install test
     runs-on: ubuntu-latest
     needs: [docker]
-    permissions: {}
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      api-ref: ${{ steps.smoke.outputs.api-ref }}
+      ui-ref: ${{ steps.smoke.outputs.ui-ref }}
+      runner-ref: ${{ steps.smoke.outputs.runner-ref }}
+      agent-ref: ${{ steps.smoke.outputs.agent-ref }}
     steps:
-      - name: Check for legacy registry token
-        id: token
-        env:
-          LEGACY_GHCR_TOKEN: ${{ secrets.LEGACY_GHCR_TOKEN }}
-        run: |
-          if [[ -n "$LEGACY_GHCR_TOKEN" ]]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            echo "::error::LEGACY_GHCR_TOKEN is not set: installs on ghcr.io/ponack/* will not receive $GITHUB_REF_NAME"
-            exit 1
-          else
-            echo "::warning::LEGACY_GHCR_TOKEN is not set: skipping copy to ghcr.io/ponack/*"
-          fi
-
-      - name: Log in to GHCR as the legacy owner
-        if: steps.token.outputs.present == 'true'
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Log in to GHCR
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3
         with:
           registry: ghcr.io
-          username: ponack
-          password: ${{ secrets.LEGACY_GHCR_TOKEN }}
-
-      - name: Copy tags
-        if: steps.token.outputs.present == 'true'
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Fresh install from candidate digests
+        id: smoke
         env:
-          TAGS_API: ${{ needs.docker.outputs.tags-api }}
-          TAGS_UI: ${{ needs.docker.outputs.tags-ui }}
-          TAGS_RUNNER: ${{ needs.docker.outputs.tags-runner }}
-          TAGS_AGENT: ${{ needs.docker.outputs.tags-agent }}
+          API_DIGEST: ${{ needs.docker.outputs.api-digest }}
+          UI_DIGEST: ${{ needs.docker.outputs.ui-digest }}
+          RUNNER_DIGEST: ${{ needs.docker.outputs.runner-digest }}
+          AGENT_DIGEST: ${{ needs.docker.outputs.agent-digest }}
         run: |
           set -euo pipefail
-          printf '%s\n' "$TAGS_API" "$TAGS_UI" "$TAGS_RUNNER" "$TAGS_AGENT" | while read -r src; do
-            [[ -n "$src" ]] || continue
-            dst="${src/#ghcr.io\/forged-in-feathers-technology\//ghcr.io/ponack/}"
-            if [[ "$dst" == "$src" ]]; then
-              echo "::error::unexpected image name: $src"
-              exit 1
-            fi
-            echo "$src -> $dst"
-            docker buildx imagetools create --tag "$dst" "$src"
-          done
+          refs=("ghcr.io/forged-in-feathers-technology/crucible-iap-api@$API_DIGEST" "ghcr.io/forged-in-feathers-technology/crucible-iap-ui@$UI_DIGEST" "ghcr.io/forged-in-feathers-technology/crucible-iap-runner@$RUNNER_DIGEST" "ghcr.io/forged-in-feathers-technology/crucible-agent@$AGENT_DIGEST")
+          for ref in "${refs[@]}"; do [[ "$ref" =~ @sha256:[0-9a-f]{64}$ ]] || { echo '::error::invalid candidate digest'; exit 1; }; done
+          timeout 1800 bash scripts/install-smoke.sh "${refs[@]}"
+          echo "api-ref=${refs[0]}" >> "$GITHUB_OUTPUT"
+          echo "ui-ref=${refs[1]}" >> "$GITHUB_OUTPUT"
+          echo "runner-ref=${refs[2]}" >> "$GITHUB_OUTPUT"
+          echo "agent-ref=${refs[3]}" >> "$GITHUB_OUTPUT"
 
   sign:
     name: Sign ${{ matrix.name }}
     runs-on: ubuntu-latest
-    needs: [docker]
-    # No `if`: docker runs only on push, so sign is skipped on pull requests.
+    needs: [docker, install-test]
+    # Candidate and install jobs run only on canonical main/tag pushes.
     permissions:
       id-token: write
       packages: write
@@ -548,16 +544,16 @@ jobs:
         include:
           - name: crucible-iap-api
             sbom: crucible-iap-api-sbom.cdx.json
-            digest: ${{ needs.docker.outputs.api-digest }}
+            image-ref: ${{ needs.install-test.outputs.api-ref }}
           - name: crucible-iap-ui
             sbom: crucible-iap-ui-sbom.cdx.json
-            digest: ${{ needs.docker.outputs.ui-digest }}
+            image-ref: ${{ needs.install-test.outputs.ui-ref }}
           - name: crucible-iap-runner
             sbom: crucible-iap-runner-sbom.cdx.json
-            digest: ${{ needs.docker.outputs.runner-digest }}
+            image-ref: ${{ needs.install-test.outputs.runner-ref }}
           - name: crucible-agent
             sbom: crucible-agent-sbom.cdx.json
-            digest: ${{ needs.docker.outputs.agent-digest }}
+            image-ref: ${{ needs.install-test.outputs.agent-ref }}
     steps:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
@@ -575,13 +571,13 @@ jobs:
 
       - name: Sign image
         env:
-          IMAGE: ghcr.io/forged-in-feathers-technology/${{ matrix.name }}@${{ matrix.digest }}
+          IMAGE: ${{ matrix.image-ref }}
         run: cosign sign --yes "$IMAGE"
 
       - name: Generate image SBOM (CycloneDX)
         uses: anchore/sbom-action@55dc4ee22412511ee8c3142cbea40418e6cec693  # v0.17.8
         with:
-          image: ghcr.io/forged-in-feathers-technology/${{ matrix.name }}@${{ matrix.digest }}
+          image: ${{ matrix.image-ref }}
           format: cyclonedx-json
           output-file: ${{ matrix.sbom }}
           upload-artifact: false
@@ -589,7 +585,7 @@ jobs:
 
       - name: Attest SBOM
         env:
-          IMAGE: ghcr.io/forged-in-feathers-technology/${{ matrix.name }}@${{ matrix.digest }}
+          IMAGE: ${{ matrix.image-ref }}
           SBOM: ${{ matrix.sbom }}
         run: cosign attest --yes --predicate "$SBOM" --type cyclonedx "$IMAGE"
 
@@ -606,7 +602,7 @@ jobs:
   verify-images:
     name: Verify image signatures and SBOMs
     runs-on: ubuntu-latest
-    needs: [sign]
+    needs: [sign, install-test]
     permissions:
       contents: read
       packages: read
@@ -631,18 +627,112 @@ jobs:
       - name: "Self-test: an unsigned image must fail"
         run: bash scripts/test-verify-images.sh
 
-      - name: Verify
+      - name: Verify tested digests
         env:
           REF_NAME: ${{ github.ref_name }}
+          API_REF: ${{ needs.install-test.outputs.api-ref }}
+          UI_REF: ${{ needs.install-test.outputs.ui-ref }}
+          RUNNER_REF: ${{ needs.install-test.outputs.runner-ref }}
+          AGENT_REF: ${{ needs.install-test.outputs.agent-ref }}
         run: |
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then ver="${REF_NAME#v}"; else ver=edge; fi
-          bash scripts/verify-images.sh "$ver"
+          bash scripts/verify-images.sh --digest "$ver" "$API_REF" "$UI_REF" "$RUNNER_REF" "$AGENT_REF"
+
+  promote:
+    name: Promote tested images
+    runs-on: ubuntu-latest
+    needs: [docker, install-test, sign, verify-images, promotion-test]
+    if: github.repository == 'Forged-in-Feathers-Technology/crucible-iap' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    concurrency:
+      group: ${{ github.ref == 'refs/heads/main' && 'edge-promotion' || format('release-promotion-{0}', github.ref) }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      promoted: ${{ steps.promote.outputs.promoted }}
+      legacy-result: ${{ steps.legacy-copy.outcome }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Promote canonical tags
+        id: promote
+        env:
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          API_REF: ${{ needs.install-test.outputs.api-ref }}
+          UI_REF: ${{ needs.install-test.outputs.ui-ref }}
+          RUNNER_REF: ${{ needs.install-test.outputs.runner-ref }}
+          AGENT_REF: ${{ needs.install-test.outputs.agent-ref }}
+          TAGS_API: ${{ needs.docker.outputs.tags-api }}
+          TAGS_UI: ${{ needs.docker.outputs.tags-ui }}
+          TAGS_RUNNER: ${{ needs.docker.outputs.tags-runner }}
+          TAGS_AGENT: ${{ needs.docker.outputs.tags-agent }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF" == refs/heads/main ]]; then mode=edge; else mode=release; fi
+          set +e
+          bash scripts/promote-images.sh "$mode" "$REF" "$SHA" "$API_REF" "$UI_REF" "$RUNNER_REF" "$AGENT_REF" "$TAGS_API" "$TAGS_UI" "$TAGS_RUNNER" "$TAGS_AGENT"
+          rc=$?
+          set -e
+          if [[ $rc == 75 ]]; then echo 'main was superseded; edge promotion skipped'; echo 'promoted=false' >> "$GITHUB_OUTPUT"; exit 0; fi
+          [[ $rc == 0 ]] || exit "$rc"
+          echo 'promoted=true' >> "$GITHUB_OUTPUT"
+      - name: Replicate to legacy registry path
+        id: legacy-copy
+        if: steps.promote.outputs.promoted == 'true'
+        continue-on-error: true
+        env:
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LEGACY_GHCR_TOKEN: ${{ secrets.LEGACY_GHCR_TOKEN }}
+          API_REF: ${{ needs.install-test.outputs.api-ref }}
+          UI_REF: ${{ needs.install-test.outputs.ui-ref }}
+          RUNNER_REF: ${{ needs.install-test.outputs.runner-ref }}
+          AGENT_REF: ${{ needs.install-test.outputs.agent-ref }}
+          TAGS_API: ${{ needs.docker.outputs.tags-api }}
+          TAGS_UI: ${{ needs.docker.outputs.tags-ui }}
+          TAGS_RUNNER: ${{ needs.docker.outputs.tags-runner }}
+          TAGS_AGENT: ${{ needs.docker.outputs.tags-agent }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$LEGACY_GHCR_TOKEN" ]]; then
+            if [[ "$REF" == refs/tags/* ]]; then echo '::error::LEGACY_GHCR_TOKEN is not set; legacy release images were not copied'; exit 1; fi
+            echo '::warning::LEGACY_GHCR_TOKEN is not set; skipping edge legacy copy'; exit 0
+          fi
+          sudo apt-get update && sudo apt-get install -y skopeo
+          source_auth="$RUNNER_TEMP/source-auth.json"
+          dest_auth="$RUNNER_TEMP/legacy-auth.json"
+          printf '{}\n' > "$source_auth"; printf '{}\n' > "$dest_auth"
+          printf '%s' "$GH_TOKEN" | skopeo login --authfile "$source_auth" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          printf '%s' "$LEGACY_GHCR_TOKEN" | skopeo login --authfile "$dest_auth" --username ponack --password-stdin ghcr.io
+          bash scripts/promote-images.sh legacy "$REF" "$SHA" "$API_REF" "$UI_REF" "$RUNNER_REF" "$AGENT_REF" "$TAGS_API" "$TAGS_UI" "$TAGS_RUNNER" "$TAGS_AGENT"
+
+  legacy-report:
+    name: Legacy image copy result
+    runs-on: ubuntu-latest
+    needs: [promote]
+    if: needs.promote.outputs.legacy-result == 'failure'
+    permissions: {}
+    steps:
+      - run: echo '::error::Legacy registry replication failed; canonical publication and release remain available' && exit 1
 
   release:
     name: GitHub Release
     runs-on: ubuntu-latest
-    needs: [docker, sign, verify-images, cli-sign]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [docker, install-test, sign, verify-images, promote, cli-sign]
+    if: github.repository == 'Forged-in-Feathers-Technology/crucible-iap' && startsWith(github.ref, 'refs/tags/v') && needs.promote.outputs.promoted == 'true'
     permissions:
       contents: write
     steps:

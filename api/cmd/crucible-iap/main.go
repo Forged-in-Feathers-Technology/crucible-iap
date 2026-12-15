@@ -173,6 +173,9 @@ func runWorker() {
 		os.Exit(1)
 	}
 	n := notify.New(pool, v, cfg.BaseURL, cfg.SecretKey)
+	// The worker sends PR comments and commit statuses, so it needs the same
+	// installation-token minter as the API process.
+	n.SetTokenMinter(githubapp.NewService(pool, v))
 
 	oidc, err := oidcprovider.LoadOrCreate(context.Background(), pool, v, cfg.BaseURL)
 	if err != nil {

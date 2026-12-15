@@ -2,7 +2,7 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
-	import { stacks, runs, integrations, varSets, deps, stackMembers, org, orgTags, cloudOIDC, stackTemplates, workerPools, githubApp, projects, analyticsApi, ApiError, RESTORE_DOC_URL, PULUMI_BACKEND_DOC_URL, type Stack, type Run, type StackToken, type StackEnvVar, type Integration, type StateBackendProvider, type S3StateBackendConfig, type GCSStateBackendConfig, type AzureStateBackendConfig, type RemoteStateSource, type WebhookDelivery, type VarSet, type StackVarSetRef, type StateResource, type StateVersion, type StateDiff, type PlanDiff, type StackDep, type StackMember, type OrgMember, type CloudOIDCConfig, type OutgoingWebhook, type OutgoingWebhookDelivery, type StackTemplate, type WorkerPool, type Tag, type GitHubAppView, type Project, type CostPoint } from '$lib/api/client';
+	import { stacks, runs, integrations, varSets, deps, stackMembers, org, orgTags, cloudOIDC, stackTemplates, workerPools, githubApp, projects, analyticsApi, ApiError, RESTORE_DOC_URL, PULUMI_BACKEND_DOC_URL, type Stack, type Run, type StackToken, type StackEnvVar, type Integration, type StateBackendProvider, type S3StateBackendConfig, type GCSStateBackendConfig, type AzureStateBackendConfig, type RemoteStateSource, type WebhookDelivery, type VarSet, type StackVarSetRef, type StateResource, type StateOutput, type StateVersion, type StateDiff, type PlanDiff, type StackDep, type StackMember, type OrgMember, type CloudOIDCConfig, type OutgoingWebhook, type OutgoingWebhookDelivery, type StackTemplate, type WorkerPool, type Tag, type GitHubAppView, type Project, type CostPoint } from '$lib/api/client';
 	import { triggerBadge } from '$lib/trigger';
 	import { auth } from '$lib/stores/auth.svelte';
 	import DepGraph from '$lib/components/DepGraph.svelte';
@@ -280,8 +280,38 @@
 
 	// Resource explorer
 	let stateResources = $state<StateResource[]>([]);
+	let stateOutputs = $state<StateOutput[]>([]);
 	let stateLoadError = $state<string | null>(null);
 	let resourceFilter = $state('');
+	let resourceViewError = $state<string | null>(null);
+
+	// Outputs are shown as plain text for strings and as indented JSON otherwise.
+	function outputText(v: unknown): string {
+		return typeof v === 'string' ? v : JSON.stringify(v, null, 2);
+	}
+
+	// Opens one resource's state JSON (sensitive attributes redacted by the API) in a
+	// new window. The window is opened synchronously inside the click so pop-up
+	// blockers allow it; the token-authenticated fetch fills it in afterwards. A
+	// plain link to the API would not carry the in-memory access token.
+	async function openResourceJSON(r: StateResource) {
+		resourceViewError = null;
+		const w = window.open('', '_blank');
+		if (!w) {
+			resourceViewError = 'The browser blocked the new window. Allow pop-ups for this site and try again.';
+			return;
+		}
+		w.opener = null;
+		w.document.title = r.address;
+		w.document.body.textContent = 'Loading…';
+		try {
+			const res = await stacks.state.resource(stackID, r.address, r.mode);
+			const blob = new Blob([JSON.stringify(res, null, 2)], { type: 'application/json' });
+			w.location.href = URL.createObjectURL(blob);
+		} catch (e) {
+			w.document.body.textContent = `Failed to load ${r.address}: ${(e as Error).message}`;
+		}
+	}
 
 	// State version history
 	let stateVersions = $state<StateVersion[]>([]);
@@ -469,6 +499,7 @@
 			console.error('state.resources', e);
 			stateLoadError = (e as Error).message || 'unknown error';
 		});
+		stacks.state.outputs(stackID).then(r => (stateOutputs = r)).catch((e) => console.error('state.outputs', e));
 		stacks.state.versions(stackID).then(r => (stateVersions = r)).catch((e) => console.error('state.versions', e));
 
 		// Load outgoing webhooks independently.
@@ -612,6 +643,7 @@
 		try {
 			await stacks.state.forceUnlock(stackID);
 			stateResources = await stacks.state.resources(stackID);
+			stateOutputs = await stacks.state.outputs(stackID);
 			stateVersions = await stacks.state.versions(stackID);
 		} catch (e) {
 			toast.error((e as Error).message);
@@ -2180,13 +2212,18 @@
 			{@const filtered = stateResources.filter(r =>
 				!resourceFilter ||
 				r.type.includes(resourceFilter) ||
-				r.address.includes(resourceFilter)
+				r.address.includes(resourceFilter) ||
+				r.display_name.includes(resourceFilter)
 			)}
+			{#if resourceViewError}
+				<p class="text-red-500 text-sm">{resourceViewError}</p>
+			{/if}
 			<div class="border border-zinc-800 rounded-xl overflow-x-auto overflow-y-hidden">
 				<table class="w-full text-sm">
 					<thead class="bg-zinc-900 text-zinc-500 text-xs uppercase tracking-wide">
 						<tr>
 							<th class="text-left px-4 py-2">Address</th>
+							<th class="text-left px-4 py-2">Name</th>
 							<th class="text-left px-4 py-2">Type</th>
 							<th class="text-left px-4 py-2">Mode</th>
 							<th class="text-right px-4 py-2">Instances</th>
@@ -2196,6 +2233,13 @@
 						{#each filtered as r (r.address)}
 							<tr>
 								<td class="px-4 py-2.5 font-mono text-xs text-zinc-200">{r.address}</td>
+								<td class="px-4 py-2.5 font-mono text-xs">
+									<button type="button" onclick={() => openResourceJSON(r)}
+										class="text-teal-400 hover:text-teal-300 hover:underline text-left"
+										title="Open this resource's state as JSON in a new window">
+										{r.display_name || r.name}
+									</button>
+								</td>
 								<td class="px-4 py-2.5 font-mono text-xs text-zinc-400">{r.type}</td>
 								<td class="px-4 py-2.5">
 									<span class="text-xs {r.mode === 'managed' ? 'text-green-400' : 'text-zinc-500'}">
@@ -2207,9 +2251,46 @@
 						{/each}
 						{#if filtered.length === 0}
 							<tr>
-								<td colspan="4" class="px-4 py-4 text-center text-zinc-600 text-sm">No resources match filter.</td>
+								<td colspan="5" class="px-4 py-4 text-center text-zinc-600 text-sm">No resources match filter.</td>
 							</tr>
 						{/if}
+					</tbody>
+				</table>
+			</div>
+		{/if}
+	</section>
+
+	{/if}
+
+	{#if detailSection === 'state' && stack.tool !== 'pulumi'}
+	<!-- Outputs -->
+	<section class="space-y-3">
+		<div class="flex items-center justify-between">
+			<h2 class="text-sm font-medium text-zinc-400 uppercase tracking-wide">Outputs</h2>
+			{#if stateOutputs.length > 0}
+				<span class="text-xs text-zinc-600">{stateOutputs.length} output{stateOutputs.length === 1 ? '' : 's'}</span>
+			{/if}
+		</div>
+		{#if stateOutputs.length === 0}
+			<p class="text-zinc-600 text-sm">No outputs in the current state.</p>
+		{:else}
+			<div class="border border-zinc-800 rounded-xl overflow-x-auto overflow-y-hidden">
+				<table class="w-full text-sm">
+					<thead class="bg-zinc-900 text-zinc-500 text-xs uppercase tracking-wide">
+						<tr>
+							<th class="text-left px-4 py-2">Name</th>
+							<th class="text-left px-4 py-2">Value</th>
+						</tr>
+					</thead>
+					<tbody class="divide-y divide-zinc-700">
+						{#each stateOutputs as o (o.name)}
+							<tr>
+								<td class="px-4 py-2.5 font-mono text-xs text-zinc-200 align-top">{o.name}</td>
+								<td class="px-4 py-2.5 font-mono text-xs align-top">
+									<pre class="whitespace-pre-wrap break-all {o.sensitive ? 'text-zinc-500 italic' : 'text-zinc-300'}">{outputText(o.value)}</pre>
+								</td>
+							</tr>
+						{/each}
 					</tbody>
 				</table>
 			</div>

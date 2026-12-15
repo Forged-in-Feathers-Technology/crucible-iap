@@ -19,6 +19,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/ponack/crucible-iap/internal/config"
 	"github.com/ponack/crucible-iap/internal/envvars"
+	"github.com/ponack/crucible-iap/internal/githubapp"
 	"github.com/ponack/crucible-iap/internal/notify"
 	"github.com/ponack/crucible-iap/internal/policy"
 	"github.com/ponack/crucible-iap/internal/pulumistate"
@@ -319,6 +320,11 @@ func (h *Handler) loadEnv(ctx context.Context, orgID, stackID, runID, apiURL str
 	vcsToken, err := secretstore.LoadVCSToken(ctx, h.pool, h.vault, stackID)
 	if err != nil {
 		log.Warn("agent: failed to load VCS token", "err", err)
+	}
+	if tok, err := githubapp.CloneToken(ctx, h.pool, h.vault, stackID); err != nil {
+		log.Warn("agent: failed to mint GitHub App clone token; using PAT if any", "err", err)
+	} else if tok != "" {
+		vcsToken = tok
 	}
 	storeEnv, err := secretstore.LoadForStack(ctx, h.pool, h.vault, stackID)
 	if err != nil {

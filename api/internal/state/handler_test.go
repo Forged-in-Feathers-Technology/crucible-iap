@@ -162,6 +162,10 @@ func callListResources(t *testing.T, h *Handler, stackID, orgID string) (*httpte
 	c.SetParamNames("id")
 	c.SetParamValues(stackID)
 	c.Set("orgID", orgID)
+	// These cases exercise the state reader and the org check, not stack-level
+	// RBAC (covered in access_test.go), so call as a service-account token, which
+	// skips the per-stack role lookup.
+	c.Set("saRole", "admin")
 	return rec, h.ListResources(c)
 }
 

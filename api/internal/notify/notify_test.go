@@ -243,3 +243,24 @@ func TestBuildEmailMsg(t *testing.T) {
 		}
 	}
 }
+
+func TestRunFinishedStatus(t *testing.T) {
+	cases := []struct {
+		runType string
+		success bool
+		state   string
+		ok      bool
+	}{
+		{"apply", true, "success", true},
+		{"apply", false, "failure", true},
+		{"proposed", false, "failure", true},
+		{"proposed", true, "", false}, // success is posted by PlanComplete
+		{"tracked", false, "", false},
+	}
+	for _, tc := range cases {
+		state, _, ok := runFinishedStatus(tc.runType, tc.success)
+		if state != tc.state || ok != tc.ok {
+			t.Errorf("%s success=%v: got (%q, %v), want (%q, %v)", tc.runType, tc.success, state, ok, tc.state, tc.ok)
+		}
+	}
+}

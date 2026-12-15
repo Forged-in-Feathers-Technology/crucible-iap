@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ponack/crucible-iap/internal/config"
 	"github.com/ponack/crucible-iap/internal/envvars"
+	"github.com/ponack/crucible-iap/internal/githubapp"
 	"github.com/ponack/crucible-iap/internal/notify"
 	"github.com/ponack/crucible-iap/internal/oidcprovider"
 	"github.com/ponack/crucible-iap/internal/policy"
@@ -178,6 +179,10 @@ func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) 
 	if err != nil || runType == "" {
 		return err
 	}
+
+	// prepareExecution has moved the run into planning/applying. Publish a
+	// pending commit status for proposed runs before the runner starts.
+	go w.notifier.RunStarted(context.Background(), args.RunID)
 
 	memLimit, cpuLimit, timeoutMins := w.resolveRunnerLimits(ctx)
 
@@ -357,6 +362,13 @@ func (w *RunWorker) loadRunEnv(ctx context.Context, log *slog.Logger, stackID, a
 	if err != nil {
 		log.Warn("failed to load VCS token", "err", err)
 	}
+	// A stack bound to a GitHub App installation clones with a freshly minted
+	// installation token; on failure it keeps the PAT integration's token.
+	if tok, err := githubapp.CloneToken(ctx, w.pool, w.vault, stackID); err != nil {
+		log.Warn("failed to mint GitHub App clone token; using PAT if any", "err", err)
+	} else if tok != "" {
+		vcsToken = tok
+	}
 	storeEnv, err := secretstore.LoadForStack(ctx, w.pool, w.vault, stackID)
 	if err != nil {
 		log.Warn("failed to load external secret store", "err", err)
@@ -430,7 +442,10 @@ func (w *RunWorker) loadHookEnv(ctx context.Context, log *slog.Logger, stackID s
 		return nil
 	}
 	var env []string
-	for _, pair := range []struct{ key string; val *string }{
+	for _, pair := range []struct {
+		key string
+		val *string
+	}{
 		{"CRUCIBLE_HOOK_PRE_PLAN", prePlan},
 		{"CRUCIBLE_HOOK_POST_PLAN", postPlan},
 		{"CRUCIBLE_HOOK_PRE_APPLY", preApply},
@@ -562,22 +577,22 @@ func (w *pgNotifyWriter) Write(p []byte) (int, error) {
 
 // oidcFields holds the raw DB values for an OIDC federation config.
 type oidcFields struct {
-	provider        string
-	awsRoleARN      *string
-	gcpAudience     *string
-	gcpSA           *string
-	azureTenant     *string
-	azureClient     *string
+	provider          string
+	awsRoleARN        *string
+	gcpAudience       *string
+	gcpSA             *string
+	azureTenant       *string
+	azureClient       *string
 	azureSubscription *string
-	vaultAddr       *string
-	vaultRole       *string
-	vaultMount      *string
-	authentikURL    *string
-	authentikCID    *string
-	genericTokenURL *string
-	genericCID      *string
-	genericScope    *string
-	audienceOverride *string
+	vaultAddr         *string
+	vaultRole         *string
+	vaultMount        *string
+	authentikURL      *string
+	authentikCID      *string
+	genericTokenURL   *string
+	genericCID        *string
+	genericScope      *string
+	audienceOverride  *string
 }
 
 func (f *oidcFields) scanDest() []any {

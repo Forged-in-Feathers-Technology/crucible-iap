@@ -1456,7 +1456,7 @@
 	{#if stack.warning}
 		<div role="alert" class="rounded border border-amber-800 bg-amber-950/40 p-3 text-sm text-amber-400 space-y-1">
 			<p>{stack.warning}</p>
-			<a href={PULUMI_BACKEND_DOC_URL} target="_blank" rel="noopener noreferrer" class="underline hover:text-amber-300">How to set a Pulumi backend</a>
+			<a href={PULUMI_BACKEND_DOC_URL} target="_blank" rel="noopener noreferrer" class="underline hover:text-amber-300">How Pulumi state works</a>
 		</div>
 	{/if}
 

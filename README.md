@@ -182,7 +182,7 @@ See [docs/architecture.md](docs/architecture.md) for the full design including s
 | [docs/guides/aws-nuke.md](docs/guides/aws-nuke.md) | Automated AWS sandbox account cleanup with aws-nuke — three-stack setup, dry-run verification, and a self-resetting demo loop |
 | [docs/guides/proxmox.md](docs/guides/proxmox.md) | End-to-end guide: managing Proxmox VMs with GitOps and policy enforcement |
 | [docs/guides/ansible.md](docs/guides/ansible.md) | End-to-end guide: running Ansible playbooks with check → confirm → apply and policy enforcement |
-| [docs/guides/pulumi.md](docs/guides/pulumi.md) | End-to-end guide: running Pulumi programs with preview → confirm → up and your own state backend (`PULUMI_BACKEND_URL`) |
+| [docs/guides/pulumi.md](docs/guides/pulumi.md) | End-to-end guide: running Pulumi programs with preview → confirm → up, with state held by Crucible or your own backend |
 | [docs/guides/terragrunt.md](docs/guides/terragrunt.md) | End-to-end guide: Terragrunt multi-module stacks, `run-all` lifecycle, built-in state backend wiring, multi-environment layout |
 | [docs/guides/cloudflare.md](docs/guides/cloudflare.md) | Managing Cloudflare infrastructure as code — bootstrap with cf-terraforming, Crucible stack setup, OPA policies |
 | [docs/guides/spacelift-migration.md](docs/guides/spacelift-migration.md) | Migrating from Spacelift to Crucible — concept mapping, state migration paths, and a working Cloudflare example |
@@ -363,7 +363,7 @@ cd api && go test -race ./...
 - [x] Service account API tokens — machine-readable tokens not tied to a user session, for CI pipelines and automation
 - [x] CI linting — gofmt, go vet, gocyclo, ineffassign, misspell, staticcheck run on every PR; `make lint` target for local use
 - [x] Ansible support — check → confirm → apply lifecycle with PLAY RECAP parsing, inventory auto-detection, and destroy playbook support
-- [x] Pulumi support — preview → confirm → up lifecycle with a state backend you supply per stack (`PULUMI_BACKEND_URL`; Crucible no longer stores Pulumi state in its MinIO), TypeScript/JavaScript/Python runners, and changeSummary parsing for PR comments
+- [x] Pulumi support — preview → confirm → up lifecycle with state held by Crucible or in your own backend (`PULUMI_BACKEND_URL`), TypeScript/JavaScript/Python runners, and changeSummary parsing for PR comments
 - [x] Email notifications — SMTP (STARTTLS/SMTPS/plaintext) per-stack email address; fires on plan complete, run succeeded/failed; configured in Settings → Notifications
 - [x] Webhook delivery log — record of incoming webhook payloads and whether they triggered a run, to debug missed or skipped events
 - [x] Webhook re-delivery — re-trigger a run from any past delivery directly in the UI; replays the stored payload without requiring a new push or manual re-configuration

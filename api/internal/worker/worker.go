@@ -22,6 +22,7 @@ import (
 	"github.com/ponack/crucible-iap/internal/oidcprovider"
 	"github.com/ponack/crucible-iap/internal/policy"
 	"github.com/ponack/crucible-iap/internal/policygit"
+	"github.com/ponack/crucible-iap/internal/pulumistate"
 	"github.com/ponack/crucible-iap/internal/queue"
 	"github.com/ponack/crucible-iap/internal/runner"
 	"github.com/ponack/crucible-iap/internal/runs"
@@ -180,20 +181,19 @@ func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) 
 
 	memLimit, cpuLimit, timeoutMins := w.resolveRunnerLimits(ctx)
 
-	// Scope the job token to this run and its effective execution phase.
-	jobToken, err := w.issueJobToken(args.RunID, args.StackID, runner.JobPhase(runType), timeoutMins)
-	if err != nil {
-		return w.failRun(ctx, orgID, args.RunID, fmt.Errorf("issue job token: %w", err))
-	}
-
 	// Collect all log output in memory while also broadcasting live via PG NOTIFY.
 	var logBuf bytes.Buffer
 	logWriter := io.MultiWriter(&logBuf, &pgNotifyWriter{pool: w.pool, runID: args.RunID})
 
-	vcsToken, extraEnv := w.loadRunEnv(ctx, log, args.StackID, args.APIURL)
+	vcsToken, extraEnv, sources := w.loadRunEnv(ctx, log, args.StackID, args.APIURL)
 	// Per-run overrides win over everything: append last so they take highest precedence.
 	extraEnv = append(extraEnv, args.VarOverrides...)
+	sources = append(sources, pulumistate.EnvSource{Env: args.VarOverrides})
 
+	jobToken, managed, err := w.dispatch(ctx, args, runType, timeoutMins, sources)
+	if err != nil {
+		return w.refuse(ctx, log, orgID, args.RunID, err)
+	}
 	spec := runner.JobSpec{
 		RunID:          args.RunID,
 		StackID:        args.StackID,
@@ -211,6 +211,7 @@ func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) 
 		MemoryLimit:    memLimit,
 		CPULimit:       cpuLimit,
 		TimeoutMinutes: timeoutMins,
+		ManagedPulumi:  managed,
 	}
 	if w.oidcProvider != nil {
 		if err := w.loadOIDCSpec(ctx, log, args, &spec); err != nil {
@@ -218,7 +219,7 @@ func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) 
 		}
 	}
 
-	runErr := w.runner.Execute(ctx, spec, logWriter)
+	runErr := w.execute(ctx, log, spec, logWriter)
 
 	// If the runner itself failed (not the IaC tool), append the Go-level error
 	// so operators can see it in the run log rather than hunting server logs.
@@ -241,6 +242,74 @@ func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) 
 	}
 
 	return w.completeRun(bg, log, orgID, args)
+}
+
+// execute runs the job container and releases an external apply's reservation
+// only when the container is known to have stopped.
+func (w *RunWorker) execute(ctx context.Context, log *slog.Logger, spec runner.JobSpec, out io.Writer) error {
+	stopped, err := w.runner.ExecuteConfirmed(ctx, spec, out)
+	if stopped {
+		w.finishDispatch(log, spec.RunID)
+	}
+	return err
+}
+
+// jobExpiry is when the job credential lapses, at the precision a token keeps.
+func jobExpiry(timeoutMins int) time.Time {
+	return time.Now().Add(time.Duration(timeoutMins+5) * time.Minute).Truncate(time.Second)
+}
+
+// dispatch authorizes the job's backend and scopes its token to this run and
+// its effective execution phase.
+func (w *RunWorker) dispatch(ctx context.Context, args queue.RunJobArgs, runType string, timeoutMins int,
+	sources []pulumistate.EnvSource) (string, bool, error) {
+	phase := runner.JobPhase(runType)
+	expires := jobExpiry(timeoutMins)
+	managed, err := w.authorizeBackend(ctx, args, phase, expires, sources)
+	if err != nil {
+		return "", false, err
+	}
+	token, err := w.issueJobToken(args.RunID, args.StackID, phase, expires, managed)
+	if err != nil {
+		w.finishDispatch(slog.Default(), args.RunID) // nothing was launched
+		return "", false, fmt.Errorf("issue job token: %w", err)
+	}
+	return token, managed, nil
+}
+
+// refuse ends a run that may not start and leaves the reason in its log.
+func (w *RunWorker) refuse(ctx context.Context, log *slog.Logger, orgID, runID string, cause error) error {
+	go w.notifier.RunFinished(context.Background(), runID, false)
+	if err := pulumistate.MarkRefused(ctx, w.pool, runID); err != nil {
+		log.Warn("failed to mark the refused run", "err", err)
+	}
+	line := []byte("[crucible] run not started: " + cause.Error() + "\n")
+	_, _ = (&pgNotifyWriter{pool: w.pool, runID: runID}).Write(line)
+	if err := w.storage.PutLog(ctx, runID, line); err != nil {
+		log.Warn("failed to persist run log", "err", err)
+	}
+	return w.failRun(ctx, orgID, runID, cause)
+}
+
+// authorizeBackend reports whether a Pulumi job uses Crucible-held state.
+func (w *RunWorker) authorizeBackend(ctx context.Context, args queue.RunJobArgs, phase string, expires time.Time,
+	sources []pulumistate.EnvSource) (bool, error) {
+	if args.Tool != "pulumi" {
+		return false, nil
+	}
+	selection, err := pulumistate.Select(sources...)
+	if err != nil {
+		return false, err
+	}
+	return pulumistate.PrepareDispatch(ctx, w.pool, pulumistate.Dispatch{
+		StackID: args.StackID, RunID: args.RunID, Phase: phase, Selection: selection, Expires: expires,
+	})
+}
+
+func (w *RunWorker) finishDispatch(log *slog.Logger, runID string) {
+	if err := pulumistate.FinishDispatch(context.Background(), w.pool, runID); err != nil {
+		log.Warn("failed to release the Pulumi apply reservation", "err", err)
+	}
 }
 
 // prepareExecution returns the runner phase, or an empty phase for a stale job.
@@ -272,13 +341,18 @@ func (w *RunWorker) prepareExecution(ctx context.Context, orgID string, args que
 	if err := w.setStatus(ctx, orgID, args.RunID, "preparing", nil); err != nil {
 		return "", err
 	}
-	return runType, w.setStatus(ctx, orgID, args.RunID, "planning", nil)
+	// Managed Pulumi state only accepts an apply from a run that says so.
+	next := "planning"
+	if args.Tool == "pulumi" && runType == "apply" {
+		next = "applying"
+	}
+	return runType, w.setStatus(ctx, orgID, args.RunID, next, nil)
 }
 
 // loadRunEnv gathers all env vars for a run job, logging warnings for non-fatal
 // failures so the job continues even when an optional source is unavailable.
 // Merge order: external secrets → remote state → built-in (last wins).
-func (w *RunWorker) loadRunEnv(ctx context.Context, log *slog.Logger, stackID, apiURL string) (vcsToken string, extraEnv []string) {
+func (w *RunWorker) loadRunEnv(ctx context.Context, log *slog.Logger, stackID, apiURL string) (vcsToken string, extraEnv []string, sources []pulumistate.EnvSource) {
 	vcsToken, err := secretstore.LoadVCSToken(ctx, w.pool, w.vault, stackID)
 	if err != nil {
 		log.Warn("failed to load VCS token", "err", err)
@@ -287,14 +361,17 @@ func (w *RunWorker) loadRunEnv(ctx context.Context, log *slog.Logger, stackID, a
 	if err != nil {
 		log.Warn("failed to load external secret store", "err", err)
 	}
+	sources = append(sources, pulumistate.EnvSource{Env: storeEnv, Err: err})
 	varSetEnv, err := varsets.LoadForStack(ctx, w.pool, w.vault, stackID)
 	if err != nil {
 		log.Warn("failed to load variable sets", "err", err)
 	}
+	sources = append(sources, pulumistate.EnvSource{Env: varSetEnv, Err: err})
 	builtinEnv, err := envvars.LoadForStack(ctx, w.pool, w.vault, stackID)
 	if err != nil {
 		log.Warn("failed to load stack env vars", "err", err)
 	}
+	sources = append(sources, pulumistate.EnvSource{Env: builtinEnv, Err: err})
 	remoteStateEnv, err := loadRemoteStateEnv(ctx, w.pool, w.vault, stackID, apiURL)
 	if err != nil {
 		log.Warn("failed to load remote state sources", "err", err)
@@ -303,7 +380,7 @@ func (w *RunWorker) loadRunEnv(ctx context.Context, log *slog.Logger, stackID, a
 	infracostEnv := w.loadInfracostEnv(ctx, log)
 	scanEnv := w.loadScanEnv(ctx, log)
 	// Merge order: external secrets → variable sets → remote state → stack env vars → hooks → infracost → scan (last wins).
-	return vcsToken, append(append(append(append(append(append(storeEnv, varSetEnv...), remoteStateEnv...), builtinEnv...), hookEnv...), infracostEnv...), scanEnv...)
+	return vcsToken, append(append(append(append(append(append(storeEnv, varSetEnv...), remoteStateEnv...), builtinEnv...), hookEnv...), infracostEnv...), scanEnv...), sources
 }
 
 // loadInfracostEnv injects INFRACOST_API_KEY (and optionally
@@ -427,7 +504,7 @@ func loadRemoteStateEnv(ctx context.Context, pool *pgxpool.Pool, v *vault.Vault,
 	return env, nil
 }
 
-func (w *RunWorker) issueJobToken(runID, stackID, phase string, timeoutMins int) (string, error) {
+func (w *RunWorker) issueJobToken(runID, stackID, phase string, expires time.Time, managed bool) (string, error) {
 	now := time.Now()
 	claims := jwt.MapClaims{
 		"run_id":   runID,
@@ -436,7 +513,10 @@ func (w *RunWorker) issueJobToken(runID, stackID, phase string, timeoutMins int)
 		"aud":      []string{"runner"},
 		"phase":    phase,
 		"iat":      now.Unix(),
-		"exp":      now.Add(time.Duration(timeoutMins+5) * time.Minute).Unix(),
+		"exp":      expires.Unix(),
+	}
+	if managed {
+		claims["pulumi_managed"] = true
 	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(w.cfg.SecretKey))
 }

@@ -22,7 +22,7 @@ func TestIssueJobToken_RefusedByJWTMiddleware(t *testing.T) {
 		RunnerJobTimeoutMinutes: 30,
 	}
 	issuer := &RunWorker{cfg: cfg}
-	token, err := issuer.issueJobToken("run-1", "stack-1", "preview", cfg.RunnerJobTimeoutMinutes)
+	token, err := issuer.issueJobToken("run-1", "stack-1", "preview", jobExpiry(cfg.RunnerJobTimeoutMinutes), false)
 	if err != nil {
 		t.Fatalf("issueJobToken: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestIssueJobToken_PhaseAndEffectiveTimeout(t *testing.T) {
 		{"preview", 60},
 	} {
 		t.Run(tc.phase, func(t *testing.T) {
-			signed, err := issuer.issueJobToken("run-1", "stack-1", tc.phase, tc.timeout)
+			signed, err := issuer.issueJobToken("run-1", "stack-1", tc.phase, jobExpiry(tc.timeout), false)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -70,6 +70,9 @@ type legacyEvidence struct {
 	BackendConfirmedAt *time.Time
 	ExternalConfigured bool
 	CustomConfigured   bool
+	// UnprovenName is set for a job whose dispatch did not record that it uses
+	// the default stack name, so it cannot adopt without an administrator.
+	UnprovenName bool
 }
 
 type legacyDecision struct {
@@ -325,7 +328,7 @@ func surveyLegacy(candidates []legacyCandidate) (sole *legacyCandidate, valid in
 // legacyDoubtful reports whether a sole candidate still needs an administrator:
 // a non-default name, another backend, or a mutation newer than the object.
 func legacyDoubtful(ev legacyEvidence, stackID string, modified time.Time) bool {
-	return ev.Name != "crucible-"+stackID || ev.CustomConfigured ||
+	return ev.Name != "crucible-"+stackID || ev.CustomConfigured || ev.UnprovenName ||
 		ev.ExternalConfigured || ev.ExternalAt != nil || ev.BackendConfirmedAt != nil ||
 		(ev.MutationAt != nil && ev.MutationAt.After(modified))
 }
@@ -338,7 +341,7 @@ func (a *LegacyAdopter) resolveStack(ctx context.Context, job *jobIdentity, orgI
 		return State{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockStack(ctx, tx, job.StackID); err != nil {
+	if err := lockDispatched(ctx, tx, job); err != nil {
 		return State{}, err
 	}
 	state, err := loadStateForAdoption(ctx, tx, job.StackID)
@@ -379,6 +382,10 @@ func (a *LegacyAdopter) resolveStack(ctx context.Context, job *jobIdentity, orgI
 func (a *LegacyAdopter) gather(ctx context.Context, tx pgx.Tx, orgID string, job *jobIdentity, project, name string, revision *int64) (legacyEvidence, error) {
 	ev, err := loadLegacyEvidence(ctx, tx, orgID, job.StackID, job.RunID, project, name)
 	if err != nil {
+		return ev, err
+	}
+	if err := tx.QueryRow(ctx, `SELECT pulumi_custom_stack_name IS DISTINCT FROM false FROM runs WHERE id = $1`,
+		job.RunID).Scan(&ev.UnprovenName); err != nil {
 		return ev, err
 	}
 	ev.ExpectedRevision = revision

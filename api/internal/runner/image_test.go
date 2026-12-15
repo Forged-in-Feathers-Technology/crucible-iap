@@ -122,7 +122,7 @@ func contract(n string) map[string]string { return map[string]string{RunnerContr
 func prepare(t *testing.T, r *Runner, img string, isDefault bool) (string, error) {
 	t.Helper()
 	var buf bytes.Buffer
-	err := r.prepareImage(context.Background(), img, isDefault, &buf)
+	err := r.prepareImage(context.Background(), img, isDefault, false, &buf)
 	return buf.String(), err
 }
 
@@ -286,7 +286,7 @@ func TestPrepareImage_ConcurrentRunsPullOnce(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			var buf bytes.Buffer
-			if err := r.prepareImage(context.Background(), testTag, true, &buf); err != nil {
+			if err := r.prepareImage(context.Background(), testTag, true, false, &buf); err != nil {
 				t.Errorf("prepareImage: %v", err)
 			}
 		}()
@@ -324,7 +324,7 @@ func TestStartupRefresh_RunDuringStartupPullWaits(t *testing.T) {
 	runErr := make(chan error, 1)
 	go func() {
 		var buf bytes.Buffer
-		runErr <- r.prepareImage(context.Background(), testTag, true, &buf)
+		runErr <- r.prepareImage(context.Background(), testTag, true, false, &buf)
 	}()
 	select {
 	case err := <-runErr:

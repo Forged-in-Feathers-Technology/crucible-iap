@@ -14,42 +14,53 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/ponack/crucible-iap/internal/testutil"
+	"github.com/ponack/crucible-iap/internal/vault"
 )
 
-func TestPulumiBackendWarning_NonPulumiIsEmpty(t *testing.T) {
-	for _, tool := range []string{"opentofu", "terraform", "ansible", "terragrunt"} {
-		if got := pulumiBackendWarning(tool, false, nil); got != "" {
-			t.Fatalf("%s: want empty, got %q", tool, got)
+func TestPulumiBackendWarning(t *testing.T) {
+	for name, tc := range map[string]struct {
+		tool     string
+		external bool
+		history  backendHistory
+		want     string
+	}{
+		"other tool":          {"opentofu", true, backendHistory{mode: "managed"}, ""},
+		"new stack default":   {"pulumi", false, backendHistory{}, ""},
+		"new stack external":  {"pulumi", true, backendHistory{}, ""},
+		"managed to external": {"pulumi", true, backendHistory{mode: "managed"}, "points away"},
+		"unbound with state":  {"pulumi", true, backendHistory{managedState: true}, "points away"},
+		"external stays":      {"pulumi", true, backendHistory{mode: "external"}, ""},
+		"external to managed": {"pulumi", false, backendHistory{mode: "external"}, "external secret store"},
+		"managed stays":       {"pulumi", false, backendHistory{mode: "managed", managedState: true}, ""},
+	} {
+		got := pulumiBackendWarning(tc.tool, tc.external, tc.history, nil)
+		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: got %q", name, got)
 		}
-		if got := pulumiBackendWarning(tool, false, errors.New("x")); got != "" {
-			t.Fatalf("%s: want empty on lookup error, got %q", tool, got)
+		if got != "" && !strings.Contains(got, PulumiBackendDocURL) {
+			t.Errorf("%s: no guide link", name)
 		}
-	}
-}
-
-func TestPulumiBackendWarning_MissingNamesVarAndDoc(t *testing.T) {
-	got := pulumiBackendWarning("pulumi", false, nil)
-	for _, want := range []string{"PULUMI_BACKEND_URL", PulumiBackendDocURL, "external secret store"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("warning missing %q: %q", want, got)
-		}
-	}
-}
-
-func TestPulumiBackendWarning_PresentIsEmpty(t *testing.T) {
-	if got := pulumiBackendWarning("pulumi", true, nil); got != "" {
-		t.Fatalf("want empty, got %q", got)
 	}
 }
 
 func TestPulumiBackendWarning_LookupErrorDegrades(t *testing.T) {
-	got := pulumiBackendWarning("pulumi", true, errors.New("secret detail"))
+	got := pulumiBackendWarning("pulumi", true, backendHistory{}, errors.New("secret detail"))
 	if !strings.HasPrefix(got, "Crucible could not check") {
 		t.Fatalf("want could-not-check text, got %q", got)
 	}
 	if strings.Contains(got, "secret detail") || !strings.Contains(got, PulumiBackendDocURL) {
 		t.Fatalf("must not leak the error and must link the doc: %q", got)
 	}
+}
+
+func warningHandler(t *testing.T) *Handler {
+	t.Helper()
+	pool := testutil.Pool(t)
+	v, err := vault.LoadOrCreate(context.Background(), pool, "0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Handler{pool: pool, vault: v}
 }
 
 func pulumiStack(t *testing.T, h *Handler, tool string) (stackID, orgID string) {
@@ -62,16 +73,20 @@ func pulumiStack(t *testing.T, h *Handler, tool string) (stackID, orgID string) 
 	return stackID, orgID
 }
 
-func addStackEnv(t *testing.T, h *Handler, stackID, orgID, name string) {
+func addStackEnv(t *testing.T, h *Handler, stackID, orgID, name, value string) {
 	t.Helper()
+	enc, err := h.vault.Encrypt(stackID, []byte(value))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := h.pool.Exec(context.Background(), `
 		INSERT INTO stack_env_vars (stack_id, org_id, name, value_enc) VALUES ($1, $2, $3, $4)
-	`, stackID, orgID, name, []byte("placeholder")); err != nil {
+	`, stackID, orgID, name, enc); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func addSetVar(t *testing.T, h *Handler, stackID, orgID, name string) {
+func addSetVar(t *testing.T, h *Handler, stackID, orgID, name, value string) {
 	t.Helper()
 	ctx := context.Background()
 	var setID string
@@ -80,9 +95,13 @@ func addSetVar(t *testing.T, h *Handler, stackID, orgID, name string) {
 	`, orgID).Scan(&setID); err != nil {
 		t.Fatal(err)
 	}
+	enc, err := h.vault.EncryptFor("crucible-varset:"+setID, []byte(value))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := h.pool.Exec(ctx, `
 		INSERT INTO variable_set_vars (variable_set_id, org_id, name, value_enc) VALUES ($1, $2, $3, $4)
-	`, setID, orgID, name, []byte("placeholder")); err != nil {
+	`, setID, orgID, name, enc); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.pool.Exec(ctx, `
@@ -118,44 +137,54 @@ func getWarning(t *testing.T, h *Handler, stackID, orgID string) string {
 	return out.Warning
 }
 
-func TestStackWarning_PulumiWithoutEnvWarns(t *testing.T) {
-	h := &Handler{pool: testutil.Pool(t)}
-	stackID, orgID := pulumiStack(t, h, "pulumi")
-	got := getWarning(t, h, stackID, orgID)
-	if !strings.Contains(got, "PULUMI_BACKEND_URL") || !strings.Contains(got, PulumiBackendDocURL) {
-		t.Fatalf("want the backend warning, got %q", got)
+func markBackend(t *testing.T, h *Handler, stackID, mode string) {
+	t.Helper()
+	if _, err := h.pool.Exec(context.Background(), `UPDATE stacks SET pulumi_backend_mode = $2 WHERE id = $1`, stackID, mode); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestStackWarning_StackEnvClears(t *testing.T) {
-	h := &Handler{pool: testutil.Pool(t)}
-	stackID, orgID := pulumiStack(t, h, "pulumi")
-	addStackEnv(t, h, stackID, orgID, "PULUMI_BACKEND_URL")
-	if got := getWarning(t, h, stackID, orgID); got != "" {
-		t.Fatalf("want no warning, got %q", got)
-	}
-}
-
-func TestStackWarning_VariableSetClears(t *testing.T) {
-	h := &Handler{pool: testutil.Pool(t)}
-	stackID, orgID := pulumiStack(t, h, "pulumi")
-	addSetVar(t, h, stackID, orgID, "PULUMI_BACKEND_URL")
-	if got := getWarning(t, h, stackID, orgID); got != "" {
-		t.Fatalf("want no warning, got %q", got)
-	}
-}
-
-func TestStackWarning_LowercaseNameDoesNotClear(t *testing.T) {
-	h := &Handler{pool: testutil.Pool(t)}
-	stackID, orgID := pulumiStack(t, h, "pulumi")
-	addStackEnv(t, h, stackID, orgID, "pulumi_backend_url")
-	if got := getWarning(t, h, stackID, orgID); got == "" {
-		t.Fatal("a lowercase name must not suppress the warning")
+// The stack's own value outranks a variable set's, and blank means managed.
+func TestStackWarning_EffectiveValue(t *testing.T) {
+	const url = "s3://bucket"
+	for name, tc := range map[string]struct {
+		set, own, variable string
+		warns              bool
+	}{
+		"nothing":           {warns: false},
+		"stack value":       {own: url, warns: true},
+		"set value":         {set: url, warns: true},
+		"blank beats set":   {set: url, own: "  ", warns: false},
+		"stack beats blank": {set: " ", own: url, warns: true},
+		"lowercase ignored": {own: url, variable: "pulumi_backend_url", warns: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := warningHandler(t)
+			stackID, orgID := pulumiStack(t, h, "pulumi")
+			markBackend(t, h, stackID, "managed")
+			key := tc.variable
+			if key == "" {
+				key = "PULUMI_BACKEND_URL"
+			}
+			if tc.set != "" {
+				addSetVar(t, h, stackID, orgID, key, tc.set)
+			}
+			if tc.own != "" {
+				addStackEnv(t, h, stackID, orgID, key, tc.own)
+			}
+			got := getWarning(t, h, stackID, orgID)
+			if (got != "") != tc.warns {
+				t.Fatalf("warning = %q", got)
+			}
+			if strings.Contains(got, url) {
+				t.Fatal("warning shows the backend URL")
+			}
+		})
 	}
 }
 
 func TestStackWarning_OtherToolsNeverWarn(t *testing.T) {
-	h := &Handler{pool: testutil.Pool(t)}
+	h := warningHandler(t)
 	stackID, orgID := pulumiStack(t, h, "opentofu")
 	if got := getWarning(t, h, stackID, orgID); got != "" {
 		t.Fatalf("non-pulumi stack must not warn, got %q", got)
@@ -163,8 +192,9 @@ func TestStackWarning_OtherToolsNeverWarn(t *testing.T) {
 }
 
 func TestStackWarning_RepeatedGetIsStableAndWritesNothing(t *testing.T) {
-	h := &Handler{pool: testutil.Pool(t)}
+	h := warningHandler(t)
 	stackID, orgID := pulumiStack(t, h, "pulumi")
+	markBackend(t, h, stackID, "external")
 	updatedAt := func() time.Time {
 		var u time.Time
 		if err := h.pool.QueryRow(context.Background(), `SELECT updated_at FROM stacks WHERE id = $1`, stackID).Scan(&u); err != nil {

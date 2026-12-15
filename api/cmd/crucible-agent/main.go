@@ -179,6 +179,8 @@ type jobSpec struct {
 	VCSToken     string   `json:"vcs_token,omitempty"`
 	JobToken     string   `json:"job_token"`
 	APIURL       string   `json:"api_url"`
+
+	ManagedPulumi bool `json:"managed_pulumi,omitempty"`
 }
 
 // ── API helpers ───────────────────────────────────────────────────────────────
@@ -225,8 +227,15 @@ func sendLog(ctx context.Context, apiURL, orgID, token, runID string, data []byt
 	resp.Body.Close()
 }
 
-func finish(ctx context.Context, apiURL, orgID, token, runID string, success bool, errMsg string) {
-	body, _ := json.Marshal(map[string]any{"success": success, "error": errMsg})
+type finishReport struct {
+	Success          bool   `json:"success"`
+	ErrorMsg         string `json:"error"`
+	ContainerStopped bool   `json:"container_stopped,omitempty"`
+	JobToken         string `json:"job_token,omitempty"`
+}
+
+func finish(ctx context.Context, apiURL, orgID, token, runID string, report finishReport) {
+	body, _ := json.Marshal(report)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost,
 		apiURL+"/api/v1/agent/runs/"+runID+"/finish", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -263,13 +272,14 @@ func executeRun(ctx context.Context, apiURL, orgID, token string, r *runner.Runn
 		MemoryLimit:    os.Getenv("RUNNER_MEMORY_LIMIT"),
 		CPULimit:       os.Getenv("RUNNER_CPU_LIMIT"),
 		TimeoutMinutes: loadRunnerConfig().RunnerJobTimeoutMinutes,
+		ManagedPulumi:  spec.ManagedPulumi,
 		// MinIO not needed for external agents — state is managed by the server's MinIO.
 	}
 
 	var logBuf bytes.Buffer
 	logWriter := io.MultiWriter(&logBuf, os.Stdout)
 
-	runErr := r.Execute(ctx, rspec, logWriter)
+	stopped, runErr := r.ExecuteConfirmed(ctx, rspec, logWriter)
 	if runErr != nil {
 		fmt.Fprintf(logWriter, "\n[crucible-agent] run failed: %v\n", runErr)
 	}
@@ -277,13 +287,18 @@ func executeRun(ctx context.Context, apiURL, orgID, token string, r *runner.Runn
 	bg := context.Background()
 	sendLog(bg, apiURL, orgID, token, spec.RunID, logBuf.Bytes())
 
+	report := finishReport{Success: runErr == nil}
+	if stopped {
+		// The job credential proves which run this stop report belongs to.
+		report.ContainerStopped, report.JobToken = true, spec.JobToken
+	}
 	if runErr != nil {
 		log.Error("run failed", "err", runErr)
-		finish(bg, apiURL, orgID, token, spec.RunID, false, runErr.Error())
+		report.ErrorMsg = runErr.Error()
 	} else {
 		log.Info("run succeeded")
-		finish(bg, apiURL, orgID, token, spec.RunID, true, "")
 	}
+	finish(bg, apiURL, orgID, token, spec.RunID, report)
 }
 
 func mustEnv(key string) string {

@@ -718,7 +718,50 @@ runner image too old (contract none, need 2); pull <image>
 
 A per-stack custom `runner_image` without the label, or below the minimum, only gets a warning line in the run log and the run proceeds. Images built `FROM` the official runner inherit the label.
 
+### Pulumi state
+
+Crucible holds the state of a Pulumi stack unless you give it a backend of your own. There is nothing to configure beyond the passphrase.
+
+- **Default:** leave `PULUMI_BACKEND_URL` unset (or blank). The run reaches Crucible with its own short-lived job token; no storage credential enters the run.
+- **External backend:** set `PULUMI_BACKEND_URL`, plus the credentials it needs, as stack env vars or in a variable set. A stack env var wins over a variable set.
+- **Passphrase:** `PULUMI_CONFIG_PASSPHRASE` is required either way, as a secret env var. Keep it stable: state written with one passphrase cannot be read with another, and Crucible cannot recover it.
+
+Managed runs need a runner image with contract 3 or later, including pinned `RUNNER_DEFAULT_IMAGE` values, per-stack images and external agents. An older image fails the run instead of falling back to local state.
+
+The stack's **State** tab shows the current checkpoint and anything waiting for a decision.
+
+#### State left in MinIO by v0.9.10 and earlier
+
+Leave it where it is. On the stack's first managed run, a checkpoint under the default stack name (`crucible-<stackID>`) is copied into Crucible automatically; the original is not changed. An **instance admin** has to confirm the adoption on the State tab when it is doubtful: a custom `CRUCIBLE_PULUMI_STACK`, more than one candidate, a stack that has used another backend, or runs newer than the stored file. Old state that cannot be read or validated blocks the run until the file or storage access is repaired.
+
+If a stack has run before and no state can be found, the run stops. Upload an export, or have an administrator choose **Start empty** if you accept that earlier resources are no longer tracked and may be created again.
+
+#### Changing backends
+
+Crucible never copies state between backends. A run that would switch backend stops, and the State tab shows the proposed change for an administrator to approve. Approval covers that destination and that state revision only; if either changes, run again and review again. After approving, start a new preview and check it shows no unexpected changes before you confirm.
+
+**Crucible to external:**
+
+1. On the State tab, download the state (audited; the file holds every output and encrypted secret).
+2. In a checkout of the program, with the same passphrase: `pulumi login <backend URL>`, `pulumi stack init <stack name> --secrets-provider passphrase`, then `pulumi stack import --stack <stack name> --file <export>`. Delete the export afterwards.
+3. Set `PULUMI_BACKEND_URL` and its credentials on the stack and start a proposed run. Approve the switch, run again, and check the preview.
+
+**External to Crucible:**
+
+1. Export from the external backend with `pulumi stack export`.
+2. If Crucible holds no state for the stack, upload the export on the State tab with its project and stack name. The next run needs no further approval.
+3. If Crucible still holds a checkpoint from before the stack moved out, it cannot be overwritten by an upload. Approving the switch returns to that exact checkpoint, which does not include anything done on the external backend. Compare them first.
+4. Remove `PULUMI_BACKEND_URL` and start a proposed run. If the stack has run before and you uploaded nothing, approving the switch is not enough: the next run stops because the state is missing, and an administrator has to choose **Start empty** on the State tab. Resources created on the external backend are then not tracked, so upload an export unless there are none.
+
+#### Blocked applies
+
+- **Changed state:** an apply is refused if state changed since its preview. Start a new run.
+- **Interrupted operations:** check the cloud account, import or delete anything orphaned, acknowledge on the State tab, then run a new preview.
+- **External apply not confirmed stopped:** canceling a run does not stop its container, and an external backend's credentials outlive Crucible's token. Until Crucible has evidence that the container stopped, the stack cannot switch backend or start another apply. The built-in worker and current agents report this themselves. After the run's deadline, or for an older agent that cannot report it, check the runner host, then use **I have checked it stopped** on the State tab. Upgrade agents to avoid doing this after every external apply.
+
 ### Move Pulumi state out of MinIO
+
+> These are the v0.9.11 instructions, when every Pulumi stack needed its own backend. Later releases hold state for you again: see [Pulumi state](#pulumi-state). You only need the steps below to move old state to a backend of your own.
 
 From v0.9.11, no run receives storage credentials and run containers cannot reach MinIO (the bundled `minio` service is no longer on the runner network). A Pulumi stack therefore needs its own state backend: set `PULUMI_BACKEND_URL` (and the credentials that backend needs) as stack env vars. A Pulumi run without it stops before it clones the repository, with this line:
 

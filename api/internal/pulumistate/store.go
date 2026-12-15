@@ -52,6 +52,7 @@ func (s Store) orgForJob(ctx context.Context, job *jobIdentity) (string, error) 
 		SELECT s.org_id
 		FROM runs r JOIN stacks s ON s.id = r.stack_id
 		WHERE r.id = $1 AND s.id = $2 AND s.tool = 'pulumi'
+		  AND r.pulumi_dispatch_mode = 'managed' AND r.pulumi_dispatch_epoch = s.pulumi_backend_epoch
 	`, job.RunID, job.StackID).Scan(&orgID)
 	return orgID, err
 }
@@ -130,7 +131,7 @@ type updateGate struct {
 
 func lockUpdateGate(ctx context.Context, tx pgx.Tx, job *jobIdentity, project, name string, dryRun bool) (updateGate, error) {
 	gate := updateGate{input: mutationInput{phase: job.Phase, dryRun: dryRun}}
-	if err := lockStack(ctx, tx, job.StackID); err != nil {
+	if err := lockDispatched(ctx, tx, job); err != nil {
 		return gate, err
 	}
 	var status string

@@ -22,6 +22,7 @@ pulumi() {
 }
 
 calls="$(mktemp)"
+PULUMI_STATE_MODE=external
 trap 'rm -f -- "$calls"' EXIT
 export PULUMI_CONFIG_PASSPHRASE=fixture PULUMI_BACKEND_URL=file:///fixture
 export CRUCIBLE_STACK_ID=fixture CRUCIBLE_RUN_ID=fixture CRUCIBLE_API_URL=http://localhost CRUCIBLE_JOB_TOKEN=fixture

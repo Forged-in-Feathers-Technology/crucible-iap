@@ -26,6 +26,9 @@ const (
 	// together with the LABEL in runner/Dockerfile when the worker needs a
 	// newer entrypoint.
 	MinRunnerContract = 2
+	// ManagedPulumiContract is the first contract that can use Crucible-held
+	// Pulumi state.
+	ManagedPulumiContract = 3
 
 	// imageRefreshInterval is how long after a successful pull a mutable tag
 	// is trusted before the next run re-checks the registry.
@@ -68,16 +71,16 @@ func contractOf(info image.InspectResponse) (int, bool) {
 
 // contractTooOld returns the "too old" message for an image whose contract is
 // missing or below MinRunnerContract, and false when the contract is fine.
-func contractTooOld(img string, info image.InspectResponse) (string, bool) {
+func contractTooOld(img string, info image.InspectResponse, need int) (string, bool) {
 	n, ok := contractOf(info)
-	if ok && n >= MinRunnerContract {
+	if ok && n >= need {
 		return "", false
 	}
 	have := "none"
 	if ok {
 		have = strconv.Itoa(n)
 	}
-	return fmt.Sprintf("runner image too old (contract %s, need %d); pull %s", have, MinRunnerContract, img), true
+	return fmt.Sprintf("runner image too old (contract %s, need %d); pull %s", have, need, img), true
 }
 
 // imageLock returns the mutex that serialises pulls of one image, so
@@ -204,7 +207,7 @@ func (r *Runner) startupRefresh(ctx context.Context, img string) {
 		slog.Warn("runner: could not inspect the default runner image", "image", img, "err", err)
 		return
 	}
-	if msg, old := contractTooOld(img, info); old {
+	if msg, old := contractTooOld(img, info, MinRunnerContract); old {
 		slog.Warn("runner: " + msg)
 		return
 	}
@@ -213,8 +216,9 @@ func (r *Runner) startupRefresh(ctx context.Context, img string) {
 
 // prepareImage refreshes img per policy and enforces the runner contract. The
 // default image below MinRunnerContract fails the run; a custom per-stack image
-// only gets a warning (the operator chose it).
-func (r *Runner) prepareImage(ctx context.Context, img string, isDefault bool, w io.Writer) error {
+// only gets a warning (the operator chose it). A job using Crucible-held Pulumi
+// state needs ManagedPulumiContract from any image.
+func (r *Runner) prepareImage(ctx context.Context, img string, isDefault, managedPulumi bool, w io.Writer) error {
 	if err := r.refreshImage(ctx, img, w); err != nil {
 		return err
 	}
@@ -222,7 +226,12 @@ func (r *Runner) prepareImage(ctx context.Context, img string, isDefault bool, w
 	if err != nil {
 		return fmt.Errorf("inspect image %s: %w", img, err)
 	}
-	msg, old := contractTooOld(img, info)
+	if managedPulumi {
+		if msg, old := contractTooOld(img, info, ManagedPulumiContract); old {
+			return errors.New(msg)
+		}
+	}
+	msg, old := contractTooOld(img, info, MinRunnerContract)
 	if !old {
 		return nil
 	}

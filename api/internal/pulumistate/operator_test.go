@@ -99,6 +99,7 @@ func (o operate) missingState(t *testing.T) (AdoptionReview, string) {
 func (o *operate) nextRun(t *testing.T) {
 	t.Helper()
 	o.adoption.job.RunID = testutil.InsertRun(t, o.control.pool, o.control.job.StackID, "planning", "tracked")
+	dispatched(t, o.control.pool, o.adoption.job.RunID)
 }
 
 func TestPulumiOperator_StartEmpty(t *testing.T) {

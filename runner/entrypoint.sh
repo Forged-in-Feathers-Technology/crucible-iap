@@ -39,19 +39,23 @@ validate_tool_version() {
 }
 validate_tool_version
 
-# ── Pulumi needs its own state backend ───────────────────────────────────────
-# Crucible no longer stores Pulumi state for you and no run holds an object-store
-# credential. A missing backend must stop the run before anything else happens:
-# starting from an empty local stack could recreate or orphan real infrastructure.
-require_pulumi_backend() {
+# ── Choose the Pulumi state backend ──────────────────────────────────────────
+# Without PULUMI_BACKEND_URL, Crucible holds the state and this run reaches it
+# with its own job token. Nothing falls back: if the API is unavailable or
+# refuses, the run stops. This must happen before any Pulumi command.
+PULUMI_STATE_MODE=external
+configure_pulumi_backend() {
     local url="${PULUMI_BACKEND_URL:-}"
     # Whitespace-only counts as unset.
-    if [[ -z "${url//[[:space:]]/}" ]]; then
-        fail "PULUMI_BACKEND_URL is not set: Crucible no longer stores Pulumi state for you. Set PULUMI_BACKEND_URL (and the credentials it needs) as a stack env var; to move existing state see https://github.com/Forged-in-Feathers-Technology/crucible-iap/blob/main/docs/operator-guide.md#move-pulumi-state-out-of-minio"
-    fi
-    return 0
+    if [[ -n "${url//[[:space:]]/}" ]]; then return 0; fi
+    PULUMI_STATE_MODE=managed
+    export PULUMI_BACKEND_URL="${CRUCIBLE_API_URL%/}/api/v1/pulumi"
+    export PULUMI_ACCESS_TOKEN="${CRUCIBLE_JOB_TOKEN}"
+    export PULUMI_FALLBACK_TO_STATE_SECRETS_MANAGER=true
+    # Either would stop checkpoints from reaching Crucible.
+    unset PULUMI_SKIP_CHECKPOINTS PULUMI_API
 }
-if [[ "${CRUCIBLE_TOOL}" == "pulumi" ]]; then require_pulumi_backend; fi
+if [[ "${CRUCIBLE_TOOL}" == "pulumi" ]]; then configure_pulumi_backend; fi
 
 API_HEADERS=(
     -H "Authorization: Bearer ${CRUCIBLE_JOB_TOKEN}"
@@ -766,8 +770,18 @@ run_pulumi() {
     # language plugins and credentials without hitting the read-only rootfs.
     export PULUMI_HOME=/workspace/.pulumi
     export PULUMI_SKIP_UPDATE_CHECK=1
+    # HOME is not writable for the runner user, and language installs need a cache.
+    export npm_config_cache="${npm_config_cache:-/workspace/.npm}"
+    export PIP_CACHE_DIR="${PIP_CACHE_DIR:-/workspace/.cache/pip}"
 
-    log "backend: ${PULUMI_BACKEND_URL} (from PULUMI_BACKEND_URL stack env var)"
+    # The URL may carry credentials, so only the mode is logged.
+    local init_args=()
+    if [[ "${PULUMI_STATE_MODE}" == "managed" ]]; then
+        log "state backend: held by Crucible"
+        init_args=(--secrets-provider passphrase)
+    else
+        log "state backend: external (from the PULUMI_BACKEND_URL stack env var)"
+    fi
 
     # Install language plugins and program dependencies (npm install, pip install, etc.)
     log "installing dependencies"
@@ -781,7 +795,8 @@ run_pulumi() {
             ;;
         apply|proposed|tracked)
             pulumi stack select "${stack}" --non-interactive 2>/dev/null \
-                || pulumi stack init "${stack}" --non-interactive
+                || pulumi stack init "${stack}" --non-interactive ${init_args[@]+"${init_args[@]}"} \
+                || fail "cannot load or create the Pulumi stack"
             ;;
         *)
             fail "unsupported Pulumi run type: ${CRUCIBLE_RUN_TYPE}"

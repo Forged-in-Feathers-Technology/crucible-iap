@@ -206,6 +206,7 @@ func (s *Server) registerRoutes(store *storage.Client, q *queue.Client, policyHa
 		depsHandler, integrationHandler, member, adminRole)
 	s.registerProjectRoutes(api, projectHandler, member, adminRole)
 	s.registerRunRoutes(api, runHandler, member, adminRole)
+	pulumistate.NewControlHandler(s.pool).Register(api, member)
 	api.GET("/analytics/runs", analyticsHandler.Get)
 	api.GET("/analytics/costs", analyticsHandler.GetCosts)
 	api.GET("/stacks/:stackID/analytics/costs", analyticsHandler.StackCostHistory)

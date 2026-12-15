@@ -19,34 +19,35 @@ import (
 // Pulumi marks a secret value with this key and signature in exports.
 const secretSigKey = "4dabf18193072939515e22adb298388d"
 
-// canTransfer limits whole-state download and upload to org admins and
-// instance admins who belong to the org: a checkpoint carries every output.
-func (h *ControlHandler) canTransfer(ctx context.Context, op operator, saRole string) (bool, error) {
+// adminRoles reports whether the caller is an org admin and whether they are an
+// instance admin belonging to the org. Service accounts are never the latter.
+func (h *ControlHandler) adminRoles(ctx context.Context, op operator, saRole string) (admin, instance bool, err error) {
 	if op.serviceAccount != "" {
-		return saRole == "admin", nil
+		return saRole == "admin", false, nil
 	}
-	var ok bool
-	err := h.pool.QueryRow(ctx, `
-		SELECT om.role = 'admin' OR u.is_instance_admin
+	err = h.pool.QueryRow(ctx, `
+		SELECT om.role = 'admin', u.is_instance_admin
 		FROM organization_members om JOIN users u ON u.id = om.user_id
 		WHERE om.org_id = $1 AND om.user_id = $2
-	`, op.orgID, op.actorID).Scan(&ok)
+	`, op.orgID, op.actorID).Scan(&admin, &instance)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return false, false, nil
 	}
-	return ok, err
+	return admin, instance, err
 }
 
+// authorizeTransfer limits whole-state and backend actions to admins: a
+// checkpoint carries every output.
 func (h *ControlHandler) authorizeTransfer(c echo.Context) (operator, error) {
 	op, saRole, err := h.stackOperator(c)
 	if err != nil {
 		return op, err
 	}
-	ok, err := h.canTransfer(c.Request().Context(), op, saRole)
+	admin, instance, err := h.adminRoles(c.Request().Context(), op, saRole)
 	if err != nil {
 		return op, controlError("check transfer permission", err)
 	}
-	if !ok {
+	if !admin && !instance {
 		return op, echo.NewHTTPError(http.StatusForbidden, "admin access required")
 	}
 	return op, nil
@@ -223,19 +224,19 @@ func checkUploadTarget(ctx context.Context, tx pgx.Tx, stackID string, up upload
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	var writing, conflict bool
-	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM pulumi_updates WHERE stack_id = $1 AND NOT dry_run
-		         AND completed_at IS NULL AND lease_expires_at > clock_timestamp()),
-		       EXISTS (SELECT 1 FROM pulumi_adoption_requests WHERE stack_id = $1
-		         AND resolved_at IS NULL AND outcome <> 'missing_history')
-	`, stackID).Scan(&writing, &conflict); err != nil {
+	if err := stateBusy(ctx, tx, stackID); errors.Is(err, ErrStateBusy) {
+		return refuse(err.Error())
+	} else if err != nil {
 		return err
 	}
-	switch {
-	case writing:
-		return refuse("an update is writing this state; try again after it ends")
-	case conflict:
+	var conflict bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM pulumi_adoption_requests WHERE stack_id = $1
+		         AND resolved_at IS NULL AND outcome <> 'missing_history')
+	`, stackID).Scan(&conflict); err != nil {
+		return err
+	}
+	if conflict {
 		return refuse("this stack has old Pulumi state awaiting review; resolve that first")
 	}
 	return nil

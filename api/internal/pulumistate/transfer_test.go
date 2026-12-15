@@ -33,7 +33,7 @@ func newTransfer(t *testing.T) control {
 		k.job.StackID).Scan(&k.org); err != nil {
 		t.Fatal(err)
 	}
-	k.h = NewControlHandler(k.pool)
+	k.h = NewControlHandler(k.pool, NewLegacyAdopter(k.pool, &legacyTestReader{}))
 	k.user = k.member(t, "admin")
 	return k
 }

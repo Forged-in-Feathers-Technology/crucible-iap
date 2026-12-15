@@ -282,8 +282,9 @@ func TestPulumiMissingState(t *testing.T) {
 	if code := used.init(t); code != http.StatusConflict {
 		t.Fatalf("init with history: %d", code)
 	}
+	// A marker without a reviewed decision authorizes nothing.
 	used.exec(t, `UPDATE stacks SET pulumi_start_empty_at = now() WHERE id = $1`, used.job.StackID)
-	if code := used.init(t); code != http.StatusOK {
-		t.Fatalf("init with marker: %d", code)
+	if code := used.init(t); code != http.StatusConflict {
+		t.Fatalf("init with bare marker: %d", code)
 	}
 }

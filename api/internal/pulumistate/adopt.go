@@ -358,7 +358,7 @@ func (a *LegacyAdopter) resolveStack(ctx context.Context, job *jobIdentity, orgI
 	if err != nil {
 		return State{}, err
 	}
-	candidate, outcome, err := decideUnclaimed(ctx, tx, ev, job.StackID)
+	candidate, outcome, err := decideFirstRun(ctx, tx, orgID, job.StackID, ev, initialize)
 	if err != nil {
 		return State{}, err
 	}
@@ -386,11 +386,19 @@ func (a *LegacyAdopter) gather(ctx context.Context, tx pgx.Tx, orgID string, job
 	return ev, err
 }
 
-// decideUnclaimed also sends an already consumed object to review.
-func decideUnclaimed(ctx context.Context, tx pgx.Tx, ev legacyEvidence, stackID string) (*legacyCandidate, legacyOutcome, error) {
+// decideFirstRun also sends an already consumed object to review, and holds an
+// init of a previously run stack to the administrator's exact decision.
+func decideFirstRun(ctx context.Context, tx pgx.Tx, orgID, stackID string, ev legacyEvidence, initialize bool) (*legacyCandidate, legacyOutcome, error) {
 	candidate, outcome := decideLegacy(ev, stackID)
 	if candidate == nil {
-		return nil, outcome, nil
+		if outcome != "" || !initialize || ev.HistoryAt == nil {
+			return nil, outcome, nil
+		}
+		approved, err := startEmptyApproved(ctx, tx, orgID, stackID, ev)
+		if !approved {
+			outcome = legacyMissingHistory
+		}
+		return nil, outcome, err
 	}
 	claimed, err := legacyClaimed(ctx, tx, stackID, candidate.Key)
 	if claimed {
@@ -459,7 +467,7 @@ func startManaged(ctx context.Context, tx pgx.Tx, orgID, stackID string, ev lega
 		return State{}, err
 	}
 	if ev.StartEmptyAt != nil {
-		if _, err := tx.Exec(ctx, `UPDATE stacks SET pulumi_start_empty_at = NULL WHERE id = $1`, stackID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE stacks SET pulumi_start_empty_at = NULL, pulumi_start_empty_request_id = NULL WHERE id = $1`, stackID); err != nil {
 			return State{}, err
 		}
 	}

@@ -23,11 +23,12 @@ import (
 // separate from Handler, which speaks the Pulumi protocol to job tokens.
 type ControlHandler struct {
 	pool        *pgxpool.Pool
+	adopter     *LegacyAdopter
 	appendAudit func(context.Context, pgx.Tx, audit.Event) (int64, error)
 }
 
-func NewControlHandler(pool *pgxpool.Pool) *ControlHandler {
-	return &ControlHandler{pool: pool, appendAudit: audit.Append}
+func NewControlHandler(pool *pgxpool.Pool, adopter *LegacyAdopter) *ControlHandler {
+	return &ControlHandler{pool: pool, adopter: adopter, appendAudit: audit.Append}
 }
 
 // Register mounts the routes on the authenticated API group.
@@ -36,6 +37,11 @@ func (h *ControlHandler) Register(api *echo.Group, member echo.MiddlewareFunc) {
 	api.POST("/stacks/:id/pulumi-state/acknowledge", h.Acknowledge, member)
 	api.GET("/stacks/:id/pulumi-state/checkpoint", h.Download)
 	api.PUT("/stacks/:id/pulumi-state/checkpoint", h.Upload)
+	api.GET("/stacks/:id/pulumi-state/adoption", h.Adoption)
+	api.POST("/stacks/:id/pulumi-state/adoption/confirm", h.ConfirmAdoption)
+	api.POST("/stacks/:id/pulumi-state/start-empty", h.StartEmpty)
+	api.POST("/stacks/:id/pulumi-state/backend-transition", h.ApproveTransition)
+	api.POST("/stacks/:id/pulumi-state/confirm-stopped", h.ConfirmStopped)
 }
 
 type pendingOperation struct {
@@ -45,7 +51,8 @@ type pendingOperation struct {
 
 type capabilities struct {
 	Acknowledge bool `json:"acknowledge"`
-	Transfer    bool `json:"transfer"`
+	Transfer    bool `json:"transfer"` // also start-empty, backend switch and confirm-stopped
+	Adopt       bool `json:"adopt"`
 }
 
 type stateStatus struct {
@@ -58,6 +65,11 @@ type stateStatus struct {
 	PendingOperations []pendingOperation `json:"pending_operations,omitempty"` // only for callers who may acknowledge
 	InvalidCheckpoint bool               `json:"invalid_checkpoint"`
 	Capabilities      capabilities       `json:"capabilities"`
+
+	// Administrators only.
+	Decision            *decisionSummary `json:"decision,omitempty"`
+	BackendSwitch       *switchSummary   `json:"backend_switch,omitempty"`
+	UnconfirmedDispatch *dispatchSummary `json:"unconfirmed_dispatch,omitempty"`
 }
 
 type operator struct {
@@ -128,11 +140,16 @@ func (h *ControlHandler) Status(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	transfer, err := h.canTransfer(c.Request().Context(), op, saRole)
+	admin, instance, err := h.adminRoles(c.Request().Context(), op, saRole)
 	if err != nil {
-		return controlError("check transfer permission", err)
+		return controlError("check admin permission", err)
 	}
-	out := stateStatus{Capabilities: capabilities{Acknowledge: op.canConfirm, Transfer: transfer}}
+	out := stateStatus{Capabilities: capabilities{Acknowledge: op.canConfirm, Transfer: admin || instance, Adopt: instance}}
+	if admin || instance {
+		if err := h.adminStatus(c.Request().Context(), op, &out); err != nil {
+			return controlError("read admin status", err)
+		}
+	}
 	var revision int64
 	var compressed []byte
 	err = h.pool.QueryRow(c.Request().Context(), `
@@ -248,18 +265,12 @@ func lockReviewed(ctx context.Context, tx pgx.Tx, op operator, reviewed int64) (
 	if err != nil {
 		return s, err
 	}
-	var writing bool
-	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM pulumi_updates WHERE stack_id = $1 AND NOT dry_run
-		  AND completed_at IS NULL AND lease_expires_at > clock_timestamp()
-		  AND epoch = (SELECT lease_epoch FROM pulumi_states WHERE stack_id = $1))
-	`, op.stackID).Scan(&writing); err != nil {
+	if err := stateBusy(ctx, tx, op.stackID); errors.Is(err, ErrStateBusy) {
+		return s, echo.NewHTTPError(http.StatusConflict, err.Error())
+	} else if err != nil {
 		return s, err
 	}
-	switch {
-	case writing:
-		return s, echo.NewHTTPError(http.StatusConflict, "an update is still writing this state; try again after it ends")
-	case s.revision != reviewed:
+	if s.revision != reviewed {
 		return s, echo.NewHTTPError(http.StatusConflict, "state changed since it was reviewed; reload and review again")
 	}
 	return s, nil

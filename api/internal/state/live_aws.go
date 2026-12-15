@@ -187,7 +187,7 @@ func cloudControlGet(ctx context.Context, c awsCreds, region, cfnType, identifie
 	}
 	props := out.ResourceDescription.Properties
 	if !json.Valid([]byte(props)) {
-		return nil, errors.New("Cloud Control returned non-JSON properties")
+		return nil, errors.New("cloud control returned non-JSON properties")
 	}
 	return json.RawMessage(props), nil
 }

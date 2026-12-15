@@ -331,11 +331,7 @@ func (a *LegacyAdopter) verifyChoice(ctx context.Context, tx pgx.Tx, orgID, stac
 	if err != nil {
 		return none, err
 	}
-	var busy bool
-	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM pulumi_updates WHERE stack_id = $1 AND NOT dry_run
-		  AND completed_at IS NULL AND lease_expires_at > clock_timestamp())
-	`, stackID).Scan(&busy); err != nil {
+	if err := stateBusy(ctx, tx, stackID); err != nil {
 		return none, err
 	}
 	claimed, err := legacyClaimed(ctx, tx, stackID, key)
@@ -343,7 +339,7 @@ func (a *LegacyAdopter) verifyChoice(ctx context.Context, tx pgx.Tx, orgID, stac
 		return none, err
 	}
 	for _, c := range found {
-		if c.Key == key && !busy && !claimed {
+		if c.Key == key && !claimed {
 			return c, nil
 		}
 	}

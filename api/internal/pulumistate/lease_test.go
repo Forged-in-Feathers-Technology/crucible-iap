@@ -41,6 +41,7 @@ func (f fixture) preview(t *testing.T) {
 func (f fixture) withDifferentRun(t *testing.T) fixture {
 	t.Helper()
 	f.job.RunID = testutil.InsertRun(t, f.pool, f.job.StackID, "applying", "tracked")
+	dispatched(t, f.pool, f.job.RunID)
 	return f
 }
 

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	cerrdefs "github.com/containerd/errdefs"
 	"io"
 	"log/slog"
 	"net/netip"
@@ -242,11 +243,19 @@ func runEnv(spec JobSpec) []string {
 // Execute spawns an ephemeral container for the given job and streams logs to w.
 // The container is automatically removed on exit (--rm equivalent).
 func (r *Runner) Execute(ctx context.Context, spec JobSpec, logWriter io.Writer) error {
+	_, err := r.ExecuteConfirmed(ctx, spec, logWriter)
+	return err
+}
+
+// ExecuteConfirmed is Execute that also reports whether the job container is
+// known not to be running. false means Docker could not confirm it.
+func (r *Runner) ExecuteConfirmed(ctx context.Context, spec JobSpec, logWriter io.Writer) (stopped bool, err error) {
+	stopped = true // until a container has been asked to start
 	if err := toolversion.Validate(spec.ToolVersion); err != nil {
 		// %q keeps control characters out of the run log. The value is reported,
 		// never fixed: legacy rows and agents are not rewritten (SEC-06).
 		logline(logWriter, "ERROR: invalid tool_version %q: fix or clear tool_version on the stack", spec.ToolVersion)
-		return fmt.Errorf("invalid tool_version %q: %w", spec.ToolVersion, err)
+		return true, fmt.Errorf("invalid tool_version %q: %w", spec.ToolVersion, err)
 	}
 	image := spec.RunnerImage
 	if image == "" {
@@ -283,7 +292,7 @@ func (r *Runner) Execute(ctx context.Context, spec JobSpec, logWriter io.Writer)
 	// Pull a missing or stale mutable image and enforce the runner contract.
 	if err := r.prepareImage(ctx, image, spec.RunnerImage == "", logWriter); err != nil {
 		logline(logWriter, "ERROR: %v", err)
-		return fmt.Errorf("prepare image: %w", err)
+		return true, fmt.Errorf("prepare image: %w", err)
 	}
 
 	logline(logWriter, "--- spawning container %s ---", containerName)
@@ -297,16 +306,18 @@ func (r *Runner) Execute(ctx context.Context, spec JobSpec, logWriter io.Writer)
 
 	containerID, err := r.createContainer(ctx, spec, image, containerName, env, logWriter)
 	if err != nil {
-		return err
+		return true, err
 	}
+	exited := false
 	defer func() {
-		_ = r.docker.ContainerRemove(context.Background(), containerID,
+		removeErr := r.docker.ContainerRemove(context.Background(), containerID,
 			container.RemoveOptions{Force: true})
+		stopped = exited || removeErr == nil || cerrdefs.IsNotFound(removeErr)
 	}()
 
 	if err := r.docker.ContainerStart(ctx, containerID, container.StartOptions{}); err != nil {
 		logline(logWriter, "ERROR: failed to start container: %v", err)
-		return fmt.Errorf("start container: %w", err)
+		return false, fmt.Errorf("start container: %w", err)
 	}
 
 	slog.Info("runner started", "container", containerName, "run_id", spec.RunID)
@@ -315,7 +326,8 @@ func (r *Runner) Execute(ctx context.Context, spec JobSpec, logWriter io.Writer)
 	if timeoutMins <= 0 {
 		timeoutMins = r.cfg.RunnerJobTimeoutMinutes
 	}
-	return r.streamAndWait(ctx, containerID, spec.RunID, timeoutMins, logWriter)
+	exited, err = r.streamAndWait(ctx, containerID, spec.RunID, timeoutMins, logWriter)
+	return exited, err
 }
 
 // createContainer creates (but does not start) the ephemeral job container,
@@ -379,7 +391,7 @@ func (r *Runner) createContainer(ctx context.Context, spec JobSpec, img, contain
 // cancel long-running infrastructure jobs. The River job ctx is still watched:
 // if it is cancelled (server shutdown) we cancel runCtx early so the log stream
 // is closed promptly.
-func (r *Runner) streamAndWait(ctx context.Context, containerID, runID string, timeoutMins int, logWriter io.Writer) error {
+func (r *Runner) streamAndWait(ctx context.Context, containerID, runID string, timeoutMins int, logWriter io.Writer) (exited bool, err error) {
 	runCtx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMins)*time.Minute)
 	defer cancel()
 
@@ -399,7 +411,7 @@ func (r *Runner) streamAndWait(ctx context.Context, containerID, runID string, t
 		Follow:     true,
 	})
 	if err != nil {
-		return fmt.Errorf("attach logs: %w", err)
+		return false, fmt.Errorf("attach logs: %w", err)
 	}
 	defer logs.Close()
 
@@ -413,17 +425,17 @@ func (r *Runner) streamAndWait(ctx context.Context, containerID, runID string, t
 	select {
 	case status := <-statusCh:
 		if status.StatusCode != 0 {
-			return fmt.Errorf("runner exited with code %d", status.StatusCode)
+			return true, fmt.Errorf("runner exited with code %d", status.StatusCode)
 		}
 	case err := <-errCh:
-		return fmt.Errorf("container wait: %w", err)
+		return false, fmt.Errorf("container wait: %w", err)
 	case <-runCtx.Done():
 		if ctx.Err() != nil {
-			return fmt.Errorf("run aborted: server shutting down")
+			return false, fmt.Errorf("run aborted: server shutting down")
 		}
-		return fmt.Errorf("run timed out after %d minutes", timeoutMins)
+		return false, fmt.Errorf("run timed out after %d minutes", timeoutMins)
 	}
-	return nil
+	return true, nil
 }
 
 func timeoutPtr(i int) *int { return &i }

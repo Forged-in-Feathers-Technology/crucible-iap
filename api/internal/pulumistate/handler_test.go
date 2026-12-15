@@ -42,6 +42,7 @@ func newFixture(t *testing.T, seed bool) fixture {
 		t.Fatal(err)
 	}
 	run := testutil.InsertRun(t, pool, stack, "applying", "tracked")
+	dispatched(t, pool, run)
 	f := fixture{testRouter(pool), pool, testIdentity(stack, run)}
 	if seed {
 		res := f.do(t, http.MethodPost, strings.TrimSuffix(testPath, "/stack"), `{"stackName":"stack"}`)
@@ -50,6 +51,18 @@ func newFixture(t *testing.T, seed bool) fixture {
 		}
 	}
 	return f
+}
+
+// dispatched records what the worker or agent gate does for a managed job.
+func dispatched(t *testing.T, pool *pgxpool.Pool, run string) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `
+		UPDATE runs r SET pulumi_dispatch_mode = 'managed', pulumi_custom_stack_name = false,
+		  pulumi_dispatch_epoch = s.pulumi_backend_epoch
+		FROM stacks s WHERE s.id = r.stack_id AND r.id = $1
+	`, run); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func testRouter(pool *pgxpool.Pool) *echo.Echo {

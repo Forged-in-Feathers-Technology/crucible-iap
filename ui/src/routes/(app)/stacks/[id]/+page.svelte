@@ -8,6 +8,7 @@
 	import DepGraph from '$lib/components/DepGraph.svelte';
 	import TypedConfirmModal from '$lib/components/TypedConfirmModal.svelte';
 	import PoliciesTab from '$lib/components/stack-detail/PoliciesTab.svelte';
+	import PulumiStateTab from '$lib/components/stack-detail/PulumiStateTab.svelte';
 	import { toast } from '$lib/stores/toasts.svelte';
 
 	const stackID = $derived(page.params.id as string);
@@ -2140,7 +2141,11 @@
 
 	{/if}
 
-	{#if detailSection === 'state'}
+	{#if detailSection === 'state' && stack.tool === 'pulumi'}
+	<PulumiStateTab stackId={stack.id} stackName={stack.name} />
+	{/if}
+
+	{#if detailSection === 'state' && stack.tool !== 'pulumi'}
 	<!-- Resource explorer -->
 	<section class="space-y-3">
 		<div class="flex items-center justify-between">
@@ -2207,7 +2212,7 @@
 
 	{/if}
 
-	{#if detailSection === 'state'}
+	{#if detailSection === 'state' && stack.tool !== 'pulumi'}
 	<!-- State version history -->
 	<section class="space-y-3">
 		<h2 class="text-sm font-medium text-zinc-400 uppercase tracking-wide">State History</h2>
@@ -2312,7 +2317,7 @@
 
 	{/if}
 
-	{#if detailSection === 'state'}
+	{#if detailSection === 'state' && stack.tool !== 'pulumi'}
 	<!-- Plan comparison -->
 	<section class="space-y-3">
 		<h2 class="text-sm font-medium text-zinc-400 uppercase tracking-wide">Plan Comparison</h2>
@@ -2515,7 +2520,7 @@
 		<PoliciesTab {stackID} />
 	{/if}
 
-	{#if detailSection === 'state'}
+	{#if detailSection === 'state' && stack.tool !== 'pulumi'}
 	<!-- Remote state sources -->
 	<section class="space-y-3">
 		<h2 class="text-sm font-medium text-zinc-400 uppercase tracking-wide">Remote state sources</h2>
@@ -3240,7 +3245,7 @@
 
 	{/if}
 
-	{#if detailSection === 'state'}
+	{#if detailSection === 'state' && stack.tool !== 'pulumi'}
 	<!-- External state backend -->
 	<section class="space-y-3">
 		<h2 class="text-sm font-medium text-zinc-400 uppercase tracking-wide">External state backend</h2>
@@ -3976,7 +3981,7 @@
 
 	{/if}
 
-	{#if detailSection === 'state'}
+	{#if detailSection === 'state' && stack.tool !== 'pulumi'}
 	<!-- State backend / tokens -->
 	<section class="space-y-3">
 		<h2 class="text-sm font-medium text-zinc-400 uppercase tracking-wide">State backend</h2>

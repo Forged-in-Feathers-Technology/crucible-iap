@@ -2,7 +2,7 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
-	import { stacks, runs, integrations, varSets, deps, stackMembers, org, orgTags, cloudOIDC, stackTemplates, workerPools, githubApp, projects, analyticsApi, RESTORE_DOC_URL, PULUMI_BACKEND_DOC_URL, type Stack, type Run, type StackToken, type StackEnvVar, type Integration, type StateBackendProvider, type S3StateBackendConfig, type GCSStateBackendConfig, type AzureStateBackendConfig, type RemoteStateSource, type WebhookDelivery, type VarSet, type StackVarSetRef, type StateResource, type StateVersion, type StateDiff, type PlanDiff, type StackDep, type StackMember, type OrgMember, type CloudOIDCConfig, type OutgoingWebhook, type OutgoingWebhookDelivery, type StackTemplate, type WorkerPool, type Tag, type GitHubAppView, type Project, type CostPoint } from '$lib/api/client';
+	import { stacks, runs, integrations, varSets, deps, stackMembers, org, orgTags, cloudOIDC, stackTemplates, workerPools, githubApp, projects, analyticsApi, ApiError, RESTORE_DOC_URL, PULUMI_BACKEND_DOC_URL, type Stack, type Run, type StackToken, type StackEnvVar, type Integration, type StateBackendProvider, type S3StateBackendConfig, type GCSStateBackendConfig, type AzureStateBackendConfig, type RemoteStateSource, type WebhookDelivery, type VarSet, type StackVarSetRef, type StateResource, type StateVersion, type StateDiff, type PlanDiff, type StackDep, type StackMember, type OrgMember, type CloudOIDCConfig, type OutgoingWebhook, type OutgoingWebhookDelivery, type StackTemplate, type WorkerPool, type Tag, type GitHubAppView, type Project, type CostPoint } from '$lib/api/client';
 	import { triggerBadge } from '$lib/trigger';
 	import { auth } from '$lib/stores/auth.svelte';
 	import DepGraph from '$lib/components/DepGraph.svelte';
@@ -173,6 +173,7 @@
 
 	// Env vars
 	let envVars = $state<StackEnvVar[]>([]);
+	let envVarsHidden = $state(false);
 	let newEnvName = $state('');
 	let newEnvValue = $state('');
 	let newEnvSecret = $state(true);
@@ -366,7 +367,12 @@
 				stacks.get(stackID),
 				runs.list(stackID),
 				stacks.tokens.list(stackID),
-				stacks.env.list(stackID),
+				// Member-only: for viewers this must not fail the rest of the page.
+				stacks.env.list(stackID).catch((e) => {
+					if (!(e instanceof ApiError && e.status === 403)) throw e;
+					envVarsHidden = true;
+					return [];
+				}),
 				stacks.remoteState.list(stackID),
 				stacks.list(0, 200),
 				integrations.list(),
@@ -2590,6 +2596,9 @@
 		<h2 class="text-sm font-medium text-zinc-400 uppercase tracking-wide">Environment variables</h2>
 		<p class="text-xs text-zinc-500">Values are encrypted at rest and injected into runner containers. Secret values are write-only and cannot be read back; plain values are visible here.</p>
 
+		{#if envVarsHidden}
+			<p class="text-zinc-600 text-sm">Member access is needed to see environment variables.</p>
+		{:else}
 		{#if envVars.length > 0}
 			<div class="border border-zinc-800 rounded-xl overflow-x-auto overflow-y-hidden">
 				<table class="w-full text-sm">
@@ -2659,6 +2668,7 @@
 				{/if}
 			</p>
 		</form>
+		{/if}
 	</section>
 
 	{/if}

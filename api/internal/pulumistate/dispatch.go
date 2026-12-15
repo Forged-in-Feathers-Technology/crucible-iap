@@ -340,6 +340,16 @@ func lockDispatched(ctx context.Context, tx pgx.Tx, job *jobIdentity) error {
 	return checkDispatch(ctx, tx, job)
 }
 
+// MarkRefused keeps a run the gate turned away before it ever started out of
+// the stack's history, so it cannot later make state look missing.
+func MarkRefused(ctx context.Context, pool *pgxpool.Pool, runID string) error {
+	_, err := pool.Exec(ctx, `
+		UPDATE runs SET pulumi_blocked_at = now()
+		WHERE id = $1 AND pulumi_dispatch_mode IS NULL AND approved_at IS NULL
+	`, runID)
+	return err
+}
+
 // checkDispatch holds a managed route to the backend the job was given. The
 // caller holds the stack lock.
 func checkDispatch(ctx context.Context, tx pgx.Tx, job *jobIdentity) error {

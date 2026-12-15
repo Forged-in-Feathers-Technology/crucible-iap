@@ -228,3 +228,35 @@ func TestManagedRoutesRequireCurrentManagedDispatch(t *testing.T) {
 		})
 	}
 }
+
+func TestRefusedRunIsNotStackHistory(t *testing.T) {
+	g := newGate(t)
+	ctx := context.Background()
+	history := func() *time.Time {
+		tx, err := g.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		var org string
+		if err := tx.QueryRow(ctx, `SELECT org_id FROM stacks WHERE id = $1`, g.stack).Scan(&org); err != nil {
+			t.Fatal(err)
+		}
+		ev, err := loadLegacyEvidence(ctx, tx, org, g.stack, "", "p", "n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ev.HistoryAt
+	}
+	refused := g.run()
+	g.exec(`UPDATE runs SET status = 'failed', started_at = now(), finished_at = now() WHERE id = $1`, refused)
+	if history() == nil {
+		t.Fatal("fixture run should count before it is marked")
+	}
+	if err := MarkRefused(ctx, g.pool, refused); err != nil {
+		t.Fatal(err)
+	}
+	if history() != nil {
+		t.Fatal("a refused run counts as history")
+	}
+}

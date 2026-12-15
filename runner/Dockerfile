@@ -6,7 +6,7 @@ FROM alpine:3.21@sha256:22e0ec13c0db6b3e1ba3280e831fc50ba7bffe58e81f31670a64b1af
 
 # The worker refuses a default runner image below this contract; bump it when the
 # worker needs a newer entrypoint (api/internal/runner MinRunnerContract).
-LABEL io.crucible.runner-contract="2"
+LABEL io.crucible.runner-contract="3"
 
 # Every downloaded binary is pinned by SHA-256 (amd64 only; the image is amd64-only).
 # To bump a tool: take the hash from the vendor's published sums file AND from an

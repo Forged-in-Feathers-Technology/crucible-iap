@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -68,6 +69,8 @@ type JobSpec struct {
 	GenericTokenURL string
 	GenericClientID string
 	GenericScope    string
+	// ManagedPulumi means the server authorized Crucible-held Pulumi state.
+	ManagedPulumi bool
 }
 
 type Runner struct {
@@ -230,7 +233,14 @@ func runEnv(spec JobSpec) []string {
 	if spec.ToolVersion != "" {
 		env = append(env, "CRUCIBLE_TOOL_VERSION="+spec.ToolVersion)
 	}
-	for _, entry := range spec.ExtraEnv {
+	extra := spec.ExtraEnv
+	switch {
+	case spec.ManagedPulumi:
+		extra = ManagedPulumiEnv(extra)
+	case spec.Tool == "pulumi":
+		extra = lastValueWins(extra, "PULUMI_BACKEND_URL", "CRUCIBLE_PULUMI_STACK")
+	}
+	for _, entry := range extra {
 		if spec.RunType == "apply-destroy" && strings.HasPrefix(entry, "CRUCIBLE_RUN_TYPE=") {
 			continue
 		}
@@ -238,6 +248,43 @@ func runEnv(spec JobSpec) []string {
 	}
 	env = append(env, oidcEnv(spec)...)
 	return env
+}
+
+// ManagedPulumiEnv drops the variables a stack must not set when Crucible holds
+// its state: a backend URL, and anything naming the API, the job or its token.
+func ManagedPulumiEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		switch key, _, _ := strings.Cut(entry, "="); key {
+		case "PULUMI_BACKEND_URL", "CRUCIBLE_API_URL", "CRUCIBLE_JOB_TOKEN", "CRUCIBLE_RUN_ID",
+			"CRUCIBLE_STACK_ID", "CRUCIBLE_TOOL", "CRUCIBLE_RUN_TYPE":
+		default:
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// lastValueWins keeps only the final entry of each named variable, so the
+// container sees the same value the server authorized.
+func lastValueWins(env []string, keys ...string) []string {
+	out := slices.Clone(env)
+	for _, key := range keys {
+		last := -1
+		for i, entry := range out {
+			if strings.HasPrefix(entry, key+"=") {
+				last = i
+			}
+		}
+		kept := out[:0]
+		for i, entry := range out {
+			if i == last || !strings.HasPrefix(entry, key+"=") {
+				kept = append(kept, entry)
+			}
+		}
+		out = kept
+	}
+	return out
 }
 
 // Execute spawns an ephemeral container for the given job and streams logs to w.
@@ -290,7 +337,7 @@ func (r *Runner) ExecuteConfirmed(ctx context.Context, spec JobSpec, logWriter i
 		r.cfg.RunnerNetwork,
 	)
 	// Pull a missing or stale mutable image and enforce the runner contract.
-	if err := r.prepareImage(ctx, image, spec.RunnerImage == "", logWriter); err != nil {
+	if err := r.prepareImage(ctx, image, spec.RunnerImage == "", spec.ManagedPulumi, logWriter); err != nil {
 		logline(logWriter, "ERROR: %v", err)
 		return true, fmt.Errorf("prepare image: %w", err)
 	}

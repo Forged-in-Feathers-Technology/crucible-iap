@@ -190,7 +190,7 @@ func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) 
 	extraEnv = append(extraEnv, args.VarOverrides...)
 	sources = append(sources, pulumistate.EnvSource{Env: args.VarOverrides})
 
-	jobToken, err := w.dispatch(ctx, args, runType, timeoutMins, sources)
+	jobToken, managed, err := w.dispatch(ctx, args, runType, timeoutMins, sources)
 	if err != nil {
 		return w.refuse(ctx, log, orgID, args.RunID, err)
 	}
@@ -211,6 +211,7 @@ func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) 
 		MemoryLimit:    memLimit,
 		CPULimit:       cpuLimit,
 		TimeoutMinutes: timeoutMins,
+		ManagedPulumi:  managed,
 	}
 	if w.oidcProvider != nil {
 		if err := w.loadOIDCSpec(ctx, log, args, &spec); err != nil {
@@ -261,24 +262,27 @@ func jobExpiry(timeoutMins int) time.Time {
 // dispatch authorizes the job's backend and scopes its token to this run and
 // its effective execution phase.
 func (w *RunWorker) dispatch(ctx context.Context, args queue.RunJobArgs, runType string, timeoutMins int,
-	sources []pulumistate.EnvSource) (string, error) {
+	sources []pulumistate.EnvSource) (string, bool, error) {
 	phase := runner.JobPhase(runType)
 	expires := jobExpiry(timeoutMins)
 	managed, err := w.authorizeBackend(ctx, args, phase, expires, sources)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	token, err := w.issueJobToken(args.RunID, args.StackID, phase, expires, managed)
 	if err != nil {
 		w.finishDispatch(slog.Default(), args.RunID) // nothing was launched
-		return "", fmt.Errorf("issue job token: %w", err)
+		return "", false, fmt.Errorf("issue job token: %w", err)
 	}
-	return token, nil
+	return token, managed, nil
 }
 
 // refuse ends a run that may not start and leaves the reason in its log.
 func (w *RunWorker) refuse(ctx context.Context, log *slog.Logger, orgID, runID string, cause error) error {
 	go w.notifier.RunFinished(context.Background(), runID, false)
+	if err := pulumistate.MarkRefused(ctx, w.pool, runID); err != nil {
+		log.Warn("failed to mark the refused run", "err", err)
+	}
 	line := []byte("[crucible] run not started: " + cause.Error() + "\n")
 	_, _ = (&pgNotifyWriter{pool: w.pool, runID: runID}).Write(line)
 	if err := w.storage.PutLog(ctx, runID, line); err != nil {

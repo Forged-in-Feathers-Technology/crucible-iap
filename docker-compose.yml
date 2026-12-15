@@ -124,6 +124,8 @@ services:
       # URL runner containers use to reach the API for state backend callbacks.
       # Must be the internal Docker service name, not the public URL.
       RUNNER_API_URL: "${RUNNER_API_URL:-http://crucible-api:8080}"
+      # Image for stacks without their own runner override.
+      RUNNER_DEFAULT_IMAGE: "${RUNNER_DEFAULT_IMAGE:-ghcr.io/forged-in-feathers-technology/crucible-iap-runner:latest}"
     volumes:
       # Docker socket for spawning ephemeral runner containers.
       # Use DOCKER_HOST in .env instead if targeting a remote Docker daemon.

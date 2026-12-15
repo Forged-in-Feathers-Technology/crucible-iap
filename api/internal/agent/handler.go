@@ -95,6 +95,8 @@ type JobSpec struct {
 	VCSToken    string   `json:"vcs_token,omitempty"`
 	JobToken    string   `json:"job_token"` // short-lived JWT for /internal callbacks
 	APIURL      string   `json:"api_url"`
+	// ManagedPulumi asks the agent to require a runner that can use it.
+	ManagedPulumi bool `json:"managed_pulumi,omitempty"`
 }
 
 // Claim finds the oldest queued (or confirmed) run assigned to this pool and
@@ -171,6 +173,12 @@ func (h *Handler) Claim(c echo.Context) error {
 	// Heartbeat the pool so last_seen_at stays fresh.
 	_, _ = h.pool.Exec(ctx, `UPDATE worker_pools SET last_seen_at = now() WHERE id = $1`, poolID)
 
+	// Filtered here because older agents pass the environment through as is.
+	varOverrides := cr.varOverrides
+	if managed {
+		env, varOverrides = runner.ManagedPulumiEnv(env), runner.ManagedPulumiEnv(varOverrides)
+	}
+
 	return c.JSON(http.StatusOK, JobSpec{
 		RunID:        cr.runID,
 		StackID:      cr.stackID,
@@ -181,11 +189,13 @@ func (h *Handler) Claim(c echo.Context) error {
 		ProjectRoot:  cr.projectRoot,
 		RunType:      execType,
 		AutoApply:    cr.autoApply,
-		VarOverrides: cr.varOverrides,
+		VarOverrides: varOverrides,
 		Env:          env,
 		VCSToken:     vcsToken,
 		JobToken:     jobToken,
 		APIURL:       apiURL,
+
+		ManagedPulumi: managed,
 	})
 }
 
@@ -362,6 +372,9 @@ func (h *Handler) refuse(ctx context.Context, orgID, runID string, cause error) 
 		if err := h.storage.PutLog(ctx, runID, []byte("[crucible] run not started: "+cause.Error()+"\n")); err != nil {
 			slog.Warn("agent: failed to persist run log", "run_id", runID, "err", err)
 		}
+	}
+	if err := pulumistate.MarkRefused(ctx, h.pool, runID); err != nil {
+		slog.Warn("agent: failed to mark the refused run", "run_id", runID, "err", err)
 	}
 	_ = h.finalizer.Fail(ctx, orgID, runID, cause) // returns cause once recorded
 	_, _ = h.pool.Exec(ctx, "SELECT pg_notify($1, $2)", "run_log_"+strings.ReplaceAll(runID, "-", ""), "[DONE]")

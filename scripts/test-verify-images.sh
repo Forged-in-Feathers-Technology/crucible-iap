@@ -86,6 +86,64 @@ fi
 run VERIFY_IMAGES=bogus -- 0.9.11; show
 if [ "$rc" -ne 0 ]; then pass "unknown image name is refused"; else fail "unknown image name is refused"; fi
 
+# 7. Digest mode forwards the exact four tested references to both cosign
+# operations without requiring registry access.
+cat >"$work/fake/cosign-digest" <<'EOF_COSIGN'
+#!/usr/bin/env bash
+if [ "${1:-}" = version ]; then
+  echo 'GitVersion:    v3.1.6'
+  exit 0
+fi
+command="$1"
+shift
+ref="${!#}"
+printf '%s\t%s\n' "$command" "$ref" >> "$COSIGN_CALLS"
+if [[ "${COSIGN_FAIL_REF:-}" == "$ref" ]]; then
+  echo 'Error: no matching signatures found' >&2
+  exit 1
+fi
+EOF_COSIGN
+chmod +x "$work/fake/cosign-digest"
+refs=(
+  "$org/crucible-iap-api@sha256:$(printf '%064d' 1)"
+  "$org/crucible-iap-ui@sha256:$(printf '%064d' 2)"
+  "$org/crucible-iap-runner@sha256:$(printf '%064d' 3)"
+  "$org/crucible-agent@sha256:$(printf '%064d' 4)"
+)
+: >"$work/digest-calls"
+run COSIGN="$work/fake/cosign-digest" COSIGN_CALLS="$work/digest-calls" -- --digest 0.9.11 "${refs[@]}"; show
+if [ "$rc" -eq 0 ] && [ "$(wc -l < "$work/digest-calls")" -eq 8 ]; then
+  ok=true
+  for ref in "${refs[@]}"; do
+    [ "$(grep -F -c $'verify\t'"$ref" "$work/digest-calls")" -eq 1 ] || ok=false
+    [ "$(grep -F -c $'verify-attestation\t'"$ref" "$work/digest-calls")" -eq 1 ] || ok=false
+  done
+  if $ok; then pass "digest mode verifies and forwards all four exact references"; else fail "digest mode verifies and forwards all four exact references"; fi
+else
+  fail "digest mode verifies and forwards all four exact references"
+fi
+
+# 8. Digest mode rejects a package in the wrong position before contacting cosign.
+: >"$work/digest-calls"
+bad_refs=("${refs[@]}")
+bad_refs[1]="${refs[0]}"
+run COSIGN="$work/fake/cosign-digest" COSIGN_CALLS="$work/digest-calls" -- --digest 0.9.11 "${bad_refs[@]}"; show
+if [ "$rc" -ne 0 ] && [ ! -s "$work/digest-calls" ]; then pass "mismatched canonical package is refused before cosign"; else fail "mismatched canonical package is refused before cosign"; fi
+
+# 9. Digest mode rejects malformed or tagged references and moving selectors.
+: >"$work/digest-calls"
+bad_refs=("${refs[@]}")
+bad_refs[2]="$org/crucible-iap-runner:latest@sha256:$(printf '%064d' 3)"
+run COSIGN="$work/fake/cosign-digest" COSIGN_CALLS="$work/digest-calls" -- --digest 0.9.11 "${bad_refs[@]}"; show
+if [ "$rc" -ne 0 ] && [ ! -s "$work/digest-calls" ]; then pass "tagged digest reference is refused before cosign"; else fail "tagged digest reference is refused before cosign"; fi
+run COSIGN="$work/fake/cosign-digest" COSIGN_CALLS="$work/digest-calls" -- --digest 0.9 "${refs[@]}"; show
+if [ "$rc" -ne 0 ] && [ ! -s "$work/digest-calls" ]; then pass "moving version selector is refused in digest mode"; else fail "moving version selector is refused in digest mode"; fi
+
+# 10. A bad signature on any tested digest fails the digest verification.
+: >"$work/digest-calls"
+run COSIGN="$work/fake/cosign-digest" COSIGN_CALLS="$work/digest-calls" COSIGN_FAIL_REF="${refs[2]}" -- --digest edge "${refs[@]}"; show
+if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -Fq "FAIL signature ${refs[2]}"; then pass "unsigned tested digest fails verification"; else fail "unsigned tested digest fails verification"; fi
+
 if [ "$failures" -ne 0 ]; then
   echo "test-verify-images: $failures failure(s)"
   exit 1

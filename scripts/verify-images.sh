@@ -37,26 +37,58 @@ all_images="crucible-iap-api crucible-iap-ui crucible-iap-runner crucible-agent"
 min_cosign="2.6.3"
 cosign="${COSIGN:-cosign}"
 
-ver="${1:-}"
-if [ -z "$ver" ]; then
-  echo "usage: $0 <version|edge>   (version without a leading v, for example 0.10.0)" >&2
-  exit 2
-fi
-case "$ver" in
-  v*)
-    echo "error: '$ver' starts with v; image tags carry no v prefix (use ${ver#v})" >&2
+mode="tag"
+if [[ "${1:-}" == "--digest" ]]; then
+  mode="digest"
+  shift
+  if [ "$#" -ne 5 ]; then
+    echo "usage: $0 --digest <edge|X.Y.Z[-prerelease]> API_REF UI_REF RUNNER_REF AGENT_REF" >&2
     exit 2
-    ;;
-esac
-if ! [[ "$ver" =~ ^(edge|latest|[0-9]+\.[0-9]+(\.[0-9]+(-[0-9A-Za-z.-]+)?)?)$ ]]; then
-  echo "error: '$ver' is not edge, latest, X.Y or X.Y.Z[-prerelease]" >&2
-  exit 2
+  fi
+  ver="$1"
+  shift
+  case "$ver" in
+    edge) ;;
+    *)
+      if ! [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+        echo "error: digest mode requires edge or a full X.Y.Z[-prerelease] version" >&2
+        exit 2
+      fi
+      ;;
+  esac
+  refs=("$@")
+  expected_images=(crucible-iap-api crucible-iap-ui crucible-iap-runner crucible-agent)
+  for i in "${!expected_images[@]}"; do
+    expected_prefix="$org/${expected_images[$i]}@sha256:"
+    if [[ ! "${refs[$i]}" =~ ^${expected_prefix//./\\.}[0-9a-f]{64}$ ]]; then
+      echo "error: digest reference $((i + 1)) must be ${expected_images[$i]}@sha256:<64 lowercase hex>" >&2
+      exit 2
+    fi
+  done
+else
+  ver="${1:-}"
+  if [ -z "$ver" ]; then
+    echo "usage: $0 <version|edge> or --digest <edge|X.Y.Z[-prerelease]> API_REF UI_REF RUNNER_REF AGENT_REF" >&2
+    exit 2
+  fi
+  case "$ver" in
+    v*)
+      echo "error: '$ver' starts with v; image tags carry no v prefix (use ${ver#v})" >&2
+      exit 2
+      ;;
+  esac
+  if ! [[ "$ver" =~ ^(edge|latest|[0-9]+\.[0-9]+(\.[0-9]+(-[0-9A-Za-z.-]+)?)?)$ ]]; then
+    echo "error: '$ver' is not edge, latest, X.Y or X.Y.Z[-prerelease]" >&2
+    exit 2
+  fi
 fi
 
 # Anchored identity: this repo's ci.yml at the exact ref, never a prefix or org-wide match.
 identity_prefix='^https://github\.com/Forged-in-Feathers-Technology/crucible-iap/\.github/workflows/ci\.yml@'
 if [ "$ver" = edge ]; then
   identity="${identity_prefix}refs/heads/main\$"
+elif [ "$mode" = digest ]; then
+  identity="${identity_prefix}refs/tags/v${ver//./\\.}\$"
 elif [ "$ver" = latest ] || [[ "$ver" =~ ^[0-9]+\.[0-9]+$ ]]; then
   # a moving tag: any release tag of this repository
   identity="${identity_prefix}refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\$"
@@ -83,6 +115,9 @@ if [ "$(printf '%s\n%s\n' "$min_cosign" "$core" | sort -V | head -n1)" != "$min_
 fi
 
 images="${VERIFY_IMAGES:-$all_images}"
+if [ "$mode" = digest ]; then
+  images="$all_images"
+fi
 for img in $images; do
   case " $all_images " in
     *" $img "*) ;;
@@ -101,8 +136,14 @@ first_error() {
 }
 
 fail=0
+image_index=0
 for img in $images; do
-  ref="$org/$img:$ver"
+  if [ "$mode" = digest ]; then
+    ref="${refs[$image_index]}"
+    image_index=$((image_index + 1))
+  else
+    ref="$org/$img:$ver"
+  fi
   if ! out=$("$cosign" verify \
     --certificate-identity-regexp "$identity" \
     --certificate-oidc-issuer "$issuer" \

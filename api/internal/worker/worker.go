@@ -178,8 +178,10 @@ func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) 
 		return err
 	}
 
-	// Issue a short-lived JWT scoped to this run only
-	jobToken, err := w.issueJobToken(args.RunID, args.StackID)
+	memLimit, cpuLimit, timeoutMins := w.resolveRunnerLimits(ctx)
+
+	// Scope the job token to this run and its effective execution phase.
+	jobToken, err := w.issueJobToken(args.RunID, args.StackID, runner.JobPhase(runType), timeoutMins)
 	if err != nil {
 		return w.failRun(ctx, orgID, args.RunID, fmt.Errorf("issue job token: %w", err))
 	}
@@ -191,7 +193,6 @@ func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) 
 	vcsToken, extraEnv := w.loadRunEnv(ctx, log, args.StackID, args.APIURL)
 	// Per-run overrides win over everything: append last so they take highest precedence.
 	extraEnv = append(extraEnv, args.VarOverrides...)
-	memLimit, cpuLimit, timeoutMins := w.resolveRunnerLimits(ctx)
 
 	spec := runner.JobSpec{
 		RunID:          args.RunID,
@@ -426,14 +427,16 @@ func loadRemoteStateEnv(ctx context.Context, pool *pgxpool.Pool, v *vault.Vault,
 	return env, nil
 }
 
-func (w *RunWorker) issueJobToken(runID, stackID string) (string, error) {
+func (w *RunWorker) issueJobToken(runID, stackID, phase string, timeoutMins int) (string, error) {
+	now := time.Now()
 	claims := jwt.MapClaims{
 		"run_id":   runID,
 		"stack_id": stackID,
 		"iss":      "crucible",
 		"aud":      []string{"runner"},
-		"iat":      time.Now().Unix(),
-		"exp":      time.Now().Add(time.Duration(w.cfg.RunnerJobTimeoutMinutes+5) * time.Minute).Unix(),
+		"phase":    phase,
+		"iat":      now.Unix(),
+		"exp":      now.Add(time.Duration(timeoutMins+5) * time.Minute).Unix(),
 	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(w.cfg.SecretKey))
 }

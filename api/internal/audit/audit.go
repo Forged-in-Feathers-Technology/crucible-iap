@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
 	"github.com/ponack/crucible-iap/internal/pagination"
@@ -51,15 +52,48 @@ func NewHandler(pool *pgxpool.Pool) *Handler { return &Handler{pool: pool} }
 
 // Record appends an audit event. Call before returning API responses.
 func Record(ctx context.Context, pool *pgxpool.Pool, e Event) {
+	id, err := insert(ctx, pool, e)
+	if err != nil {
+		// Audit failures are logged but never fatal — don't break the request.
+		slog.Error("audit: failed to record event", "action", e.Action, "err", err)
+		return
+	}
+	Deliver(ctx, id, e.OrgID)
+}
+
+// Append writes an event inside the caller's transaction, for mutations that
+// must not happen without their audit entry. Call Deliver after commit.
+func Append(ctx context.Context, tx pgx.Tx, e Event) (int64, error) {
+	id, err := insert(ctx, tx, e)
+	if err != nil {
+		return 0, fmt.Errorf("append audit event %s: %w", e.Action, err)
+	}
+	return id, nil
+}
+
+// Deliver fans a committed event out to SIEM. Failures are logged, not returned.
+func Deliver(ctx context.Context, eventID int64, orgID string) {
+	if siemQueue == nil || orgID == "" {
+		return
+	}
+	if err := siemQueue.EnqueueSIEMDelivery(ctx, eventID, orgID); err != nil {
+		slog.Warn("audit: failed to enqueue SIEM delivery", "event_id", eventID, "err", err)
+	}
+}
+
+type queryRower interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func insert(ctx context.Context, q queryRower, e Event) (int64, error) {
 	if e.ActorType == "" {
 		e.ActorType = "user"
 	}
 	if e.Context == nil {
 		e.Context = json.RawMessage("{}")
 	}
-
 	var id int64
-	err := pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		INSERT INTO audit_events
 		  (actor_id, actor_type, action, resource_id, resource_type, org_id, ip_address, context)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -67,17 +101,7 @@ func Record(ctx context.Context, pool *pgxpool.Pool, e Event) {
 	`, nilIfEmpty(e.ActorID), e.ActorType, e.Action,
 		nilIfEmpty(e.ResourceID), nilIfEmpty(e.ResourceType),
 		nilIfEmpty(e.OrgID), parseIP(e.IPAddress), e.Context).Scan(&id)
-	if err != nil {
-		// Audit failures are logged but never fatal — don't break the request.
-		slog.Error("audit: failed to record event", "action", e.Action, "err", err)
-		return
-	}
-
-	if siemQueue != nil && e.OrgID != "" {
-		if err := siemQueue.EnqueueSIEMDelivery(ctx, id, e.OrgID); err != nil {
-			slog.Warn("audit: failed to enqueue SIEM delivery", "event_id", id, "err", err)
-		}
-	}
+	return id, err
 }
 
 // List returns audit events for the authenticated org, newest first.

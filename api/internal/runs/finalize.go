@@ -15,6 +15,7 @@ import (
 	"github.com/ponack/crucible-iap/internal/notify"
 	"github.com/ponack/crucible-iap/internal/policy"
 	"github.com/ponack/crucible-iap/internal/projects"
+	"github.com/ponack/crucible-iap/internal/pulumistate"
 	"github.com/ponack/crucible-iap/internal/queue"
 )
 
@@ -54,7 +55,7 @@ func (f *Finalizer) Complete(ctx context.Context, log *slog.Logger, orgID string
 
 	finalStatus := "finished"
 	now := time.Now()
-	if err := f.SetStatus(ctx, orgID, args.RunID, finalStatus, &now); err != nil {
+	if changed, err := f.finishStatus(ctx, orgID, args.RunID, finalStatus, now); err != nil || !changed {
 		return err
 	}
 
@@ -94,11 +95,16 @@ func (f *Finalizer) completePlanPhase(ctx context.Context, log *slog.Logger, org
 
 	if args.AutoApply && args.RunType == "tracked" && !requiresApproval && !blockedByBudget {
 		now := time.Now()
-		if _, err := f.pool.Exec(ctx,
-			`UPDATE runs SET status = 'confirmed', approved_by = NULL, approved_at = $1 WHERE id = $2`,
+		changed, err := f.finishExecution(ctx, args.RunID,
+			`UPDATE runs SET status = 'confirmed', approved_by = NULL, approved_at = $1
+			 WHERE id = $2 AND status <> 'canceled'`,
 			now, args.RunID,
-		); err != nil {
+		)
+		if err != nil {
 			return f.Fail(ctx, orgID, args.RunID, err)
+		}
+		if !changed {
+			return nil
 		}
 		return f.enqueueApply(ctx, args)
 	}
@@ -108,7 +114,7 @@ func (f *Finalizer) completePlanPhase(ctx context.Context, log *slog.Logger, org
 		finalStatus = "pending_approval"
 	}
 	now := time.Now()
-	if err := f.SetStatus(ctx, orgID, args.RunID, finalStatus, &now); err != nil {
+	if changed, err := f.finishStatus(ctx, orgID, args.RunID, finalStatus, now); err != nil || !changed {
 		return err
 	}
 	go f.notifier.PlanComplete(context.Background(), args.RunID)
@@ -119,7 +125,14 @@ func (f *Finalizer) completePlanPhase(ctx context.Context, log *slog.Logger, org
 // Fail marks a run as failed and records an audit event.
 func (f *Finalizer) Fail(ctx context.Context, orgID, runID string, cause error) error {
 	now := time.Now()
-	_, _ = f.pool.Exec(ctx, `UPDATE runs SET status = 'failed', finished_at = $1 WHERE id = $2`, now, runID)
+	changed, err := f.finishExecution(ctx, runID,
+		`UPDATE runs SET status = 'failed', finished_at = $1 WHERE id = $2 AND status <> 'canceled'`, now, runID)
+	if err != nil {
+		slog.Warn("finalizer: mark run failed", "run_id", runID, "err", err)
+	}
+	if !changed {
+		return cause
+	}
 	audit.Record(ctx, f.pool, audit.Event{
 		ActorType:    "runner",
 		Action:       "run.failed",
@@ -132,6 +145,40 @@ func (f *Finalizer) Fail(ctx context.Context, orgID, runID string, cause error) 
 	// but don't bubble up since the original failure is already recorded.
 	go f.maybeRetryDepRun(context.Background(), orgID, runID)
 	return cause
+}
+
+// finishExecution locks the run row first through the status update. A lease
+// acquisition holds the same row until commit, so a finalizer cannot leave a
+// new lease open behind the final state or expose auto-apply before cleanup.
+func (f *Finalizer) finishExecution(ctx context.Context, runID, query string, args ...any) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, query, args...)
+	if err != nil {
+		return false, err
+	}
+	// A canceled run can still hold a lease until the executor finishes.
+	// Release it here even when cancellation prevented a status change.
+	if err := pulumistate.ReleaseRunLeases(ctx, tx, runID); err != nil {
+		slog.Warn("finalizer: release Pulumi leases failed", "run_id", runID, "err", err)
+		return false, err
+	}
+	return tag.RowsAffected() > 0, tx.Commit(ctx)
+}
+
+func (f *Finalizer) finishStatus(ctx context.Context, orgID, runID, status string, at time.Time) (bool, error) {
+	changed, err := f.finishExecution(ctx, runID,
+		`UPDATE runs SET status = $1, finished_at = $2 WHERE id = $3 AND status <> 'canceled'`, status, at, runID)
+	if err != nil || !changed {
+		return false, err
+	}
+	f.auditStatus(ctx, orgID, runID, status)
+	return true, nil
 }
 
 // maybeRetryDepRun checks if the just-failed run was dependency-triggered
@@ -230,6 +277,11 @@ func (f *Finalizer) SetStatus(ctx context.Context, orgID, runID, status string, 
 	if err != nil {
 		return err
 	}
+	f.auditStatus(ctx, orgID, runID, status)
+	return nil
+}
+
+func (f *Finalizer) auditStatus(ctx context.Context, orgID, runID, status string) {
 	audit.Record(ctx, f.pool, audit.Event{
 		ActorType:    "runner",
 		Action:       "run." + status,
@@ -237,7 +289,6 @@ func (f *Finalizer) SetStatus(ctx context.Context, orgID, runID, status string, 
 		ResourceType: "run",
 		OrgID:        orgID,
 	})
-	return nil
 }
 
 // enqueueApply queues the apply phase, routing to an external pool or River

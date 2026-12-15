@@ -22,7 +22,7 @@ Ansible runs follow the same check → confirm → apply lifecycle as OpenTofu. 
 
 ### Pulumi Support ✓
 
-Pulumi runs follow the same preview → confirm → up lifecycle. `pulumi preview --json` parsed for add/change/delete counts. `PULUMI_BACKEND_URL` is required (set it as a stack env var, any backend Pulumi supports; no Pulumi Cloud account needed) until Crucible-held Pulumi state ships.
+Pulumi runs follow the same preview → confirm → up lifecycle. `pulumi preview --json` parsed for add/change/delete counts. Crucible holds Pulumi state by default; `PULUMI_BACKEND_URL` selects your own backend instead. No Pulumi Cloud account needed.
 
 > Stack references for cross-stack outputs are not yet implemented — use remote state sources as a workaround.
 

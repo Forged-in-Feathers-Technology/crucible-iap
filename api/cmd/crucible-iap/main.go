@@ -40,13 +40,15 @@ func main() {
 		runWorker()
 	case "migrate":
 		runMigrate()
+	case "storage-migrate":
+		runStorageMigrate()
 	case "version":
 		fmt.Printf("crucible-iap %s\n", version)
 	case "health":
 		runHealth()
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[1])
-		fmt.Fprintf(os.Stderr, "usage: crucible-iap [serve|worker|migrate|version|health]\n")
+		fmt.Fprintf(os.Stderr, "usage: crucible-iap [serve|worker|migrate|storage-migrate|version|health]\n")
 		os.Exit(1)
 	}
 }
@@ -232,6 +234,23 @@ func runMigrate() {
 	}
 
 	slog.Info("migration complete")
+}
+
+func runStorageMigrate() {
+	apply := len(os.Args) == 3 && os.Args[2] == "--apply"
+	if len(os.Args) > 2 && !apply {
+		fmt.Fprintln(os.Stderr, "usage: crucible-iap storage-migrate [--apply]")
+		os.Exit(2)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to load config: %v\n", err)
+		os.Exit(1)
+	}
+	if err := storage.MigrateMinIO(context.Background(), cfg, apply, os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "storage migration failed: %v\n", err)
+		os.Exit(1)
+	}
 }
 
 // runHealth performs a single HTTP GET against the local health endpoint and

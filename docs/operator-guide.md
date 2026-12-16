@@ -910,6 +910,64 @@ docker compose exec minio mc mirror crucible/crucible-artifacts /backup/artifact
 Mount a host directory at `/backup` in the `minio` service first, or use `docker compose cp`
 to retrieve the files afterwards.
 
+### Move the bundled object store to RustFS
+
+New `.env.example` files select a pinned RustFS image and the separate `rustfs_data` volume.
+An existing `.env` without `OBJECT_STORAGE_*` settings continues to use MinIO and `minio_data`.
+To migrate an existing installation, plan for downtime while the API and worker are stopped.
+Keep a separate backup as described above before starting.
+
+1. Stop the application services and the old object store so no writes can race the copy:
+
+   ```bash
+   docker compose stop crucible-api crucible-worker minio
+   ```
+
+2. Add these settings to `.env` (the image is pinned by digest):
+
+   ```dotenv
+   OBJECT_STORAGE_IMAGE=rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+   OBJECT_STORAGE_DATA_VOLUME=rustfs_data
+   OBJECT_STORAGE_HEALTHCHECK=curl -fsS http://127.0.0.1:9000/health/ready
+   ```
+
+3. Start RustFS on its new volume and start the old MinIO volume as a read source:
+
+   ```bash
+   docker compose up -d --wait minio
+   docker compose --profile storage-migration up -d --wait minio-migration-source
+   ```
+
+   `minio-migration-source` mounts `minio_data`; RustFS mounts `rustfs_data`. Do not mount
+   `minio_data` into both servers at once.
+
+4. Preview the copy, then apply it:
+
+   ```bash
+   scripts/storage-migrate.sh
+   scripts/storage-migrate.sh --apply
+   ```
+
+   The command copies current objects from the configured state and artifact buckets, verifies
+   each copied object by byte count and SHA-256, checks the target key inventory, and enables
+   versioning on the state bucket. It never deletes or modifies source objects. Crucible's
+   snapshot keys are ordinary current objects and are copied. Historical MinIO object versions
+   are not copied; keep the original `minio_data` volume and an independent backup.
+
+5. Stop the migration source and start Crucible again:
+
+   ```bash
+   docker compose --profile storage-migration stop minio-migration-source
+   docker compose up -d crucible-api crucible-worker
+   ```
+
+The `minio` service name and `MINIO_*` application settings stay in place for compatibility;
+only the server image and data volume change. To roll back before RustFS accepts writes, stop the
+application and RustFS, remove the three `OBJECT_STORAGE_*` settings (or set them back to the
+MinIO image, `minio_data`, and `mc ready local`), then start MinIO and Crucible. After RustFS has
+accepted new writes, those writes are not present in the preserved MinIO volume; reconcile or
+copy them back before switching the application to MinIO.
+
 ### Object storage: MinIO image pinning
 
 On 2025-10-15 MinIO became a source-only distribution and removed its published container

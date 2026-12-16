@@ -31,12 +31,14 @@ type Config struct {
 	PostgresPassword string `mapstructure:"POSTGRES_PASSWORD"`
 
 	// Object storage
-	MinioEndpoint        string `mapstructure:"MINIO_ENDPOINT"`
-	MinioAccessKey       string `mapstructure:"MINIO_ACCESS_KEY"`
-	MinioSecretKey       string `mapstructure:"MINIO_SECRET_KEY"`
-	MinioBucketState     string `mapstructure:"MINIO_BUCKET_STATE"`
-	MinioBucketArtifacts string `mapstructure:"MINIO_BUCKET_ARTIFACTS"`
-	MinioUseSSL          bool   `mapstructure:"MINIO_USE_SSL"`
+	MinioEndpoint                string `mapstructure:"MINIO_ENDPOINT"`
+	MinioAccessKey               string `mapstructure:"MINIO_ACCESS_KEY"`
+	MinioSecretKey               string `mapstructure:"MINIO_SECRET_KEY"`
+	MinioBucketState             string `mapstructure:"MINIO_BUCKET_STATE"`
+	MinioBucketArtifacts         string `mapstructure:"MINIO_BUCKET_ARTIFACTS"`
+	MinioUseSSL                  bool   `mapstructure:"MINIO_USE_SSL"`
+	MinioMigrationSourceEndpoint string `mapstructure:"MINIO_MIGRATION_SOURCE_ENDPOINT"`
+	MinioMigrationSourceUseSSL   bool   `mapstructure:"MINIO_MIGRATION_SOURCE_USE_SSL"`
 
 	// OIDC
 	OIDCIssuerURL    string `mapstructure:"OIDC_ISSUER_URL"`
@@ -116,6 +118,8 @@ func Load() (*Config, error) {
 	v.SetDefault("MINIO_BUCKET_STATE", "crucible-state")
 	v.SetDefault("MINIO_BUCKET_ARTIFACTS", "crucible-artifacts")
 	v.SetDefault("MINIO_USE_SSL", false)
+	v.SetDefault("MINIO_MIGRATION_SOURCE_ENDPOINT", "minio-migration-source:9000")
+	v.SetDefault("MINIO_MIGRATION_SOURCE_USE_SSL", false)
 	v.SetDefault("RUNNER_DEFAULT_IMAGE", "ghcr.io/forged-in-feathers-technology/crucible-iap-runner:latest")
 	v.SetDefault("RUNNER_MAX_CONCURRENT", 5)
 	v.SetDefault("RUNNER_JOB_TIMEOUT_MINUTES", 60)

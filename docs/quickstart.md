@@ -71,7 +71,7 @@ Expected: `HTTP 200` with `"status":"ok"` in the body.
 
 The UI is at **`https://localhost`**. Open it, accept the self-signed certificate warning on first visit, and log in with the email and password you set above.
 
-> **First-run note:** On the very first start, Crucible creates the MinIO buckets and runs all database migrations automatically. The `crucible-api` container will restart once while it waits for PostgreSQL to become healthy — this is normal. Caddy generates a local TLS cert the first time it starts; your browser will warn that it is not trusted — accept it for `https://localhost`.
+> **First-run note:** On the very first start, Crucible creates the object-storage buckets and runs all database migrations automatically. Fresh installs use the bundled RustFS store. Existing `.env` files from earlier releases continue using their MinIO image and `minio_data` volume when upgraded. The `crucible-api` container will restart once while it waits for PostgreSQL to become healthy — this is normal. Caddy generates a local TLS cert the first time it starts; your browser will warn that it is not trusted — accept it for `https://localhost`.
 
 ---
 

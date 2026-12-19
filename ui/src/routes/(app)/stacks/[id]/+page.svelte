@@ -1498,8 +1498,8 @@
 	{/if}
 
 	<!-- Header -->
-	<div class="flex items-start justify-between gap-4">
-		<div class="min-w-0 flex-1">
+	<div class="flex flex-wrap items-start justify-between gap-4">
+		<div class="min-w-[16rem] flex-1">
 			<div class="flex items-center gap-2 text-sm text-zinc-500 mb-1">
 				<a href="/stacks" class="hover:text-zinc-300">Stacks</a>
 				<span>/</span>
@@ -1529,7 +1529,7 @@
 				<p class="text-zinc-400 text-sm mt-2 break-words">{stack.description}</p>
 			{/if}
 		</div>
-		<div class="flex items-center gap-2">
+		<div class="flex flex-wrap items-center gap-2">
 			<!-- Primary run actions -->
 			{#if stack.my_stack_role !== 'viewer'}
 				<button onclick={triggerRun} disabled={triggeringRun}

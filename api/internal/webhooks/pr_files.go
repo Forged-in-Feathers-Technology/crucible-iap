@@ -116,6 +116,18 @@ func fetchGitHubPRFiles(ctx context.Context, client *http.Client, apiBase, token
 	return nil, errPRFilesIncomplete
 }
 
+// filesForPathFilter returns the files to match against a stack's trigger_paths.
+// Push payloads list their files, so those are used as they are. A pull_request
+// payload never does, so for a stack that has trigger_paths the list is fetched
+// from the forge. The result is nil when no list is available, which lets the
+// run through (see pathsMatchAnyGlob).
+func (h *Handler) filesForPathFilter(ctx context.Context, stackID, forge, repoURL string, event *webhookEvent, triggerPaths []string) []string {
+	if event.trigger == "pull_request" && len(triggerPaths) > 0 && len(event.changedFiles) == 0 {
+		return h.prChangedFiles(ctx, stackID, forge, repoURL, event.prNumber)
+	}
+	return event.changedFiles
+}
+
 // prChangedFiles returns the files a pull request changes, for stacks whose
 // trigger_paths need them. A pull_request webhook payload only carries counts
 // and links, so the list has to be fetched from the forge.

@@ -193,10 +193,7 @@ func (h *Handler) dispatchEvent(
 	// don't include changed files in the webhook payload (Bitbucket / ADO
 	// push) fall through to the existing gating. A pull_request payload never
 	// lists its files, so for those the list is fetched from the forge.
-	changedFiles := event.changedFiles
-	if event.trigger == "pull_request" && len(triggerPaths) > 0 && len(changedFiles) == 0 {
-		changedFiles = h.prChangedFiles(ctx, stackID, forge, repoURL, event.prNumber)
-	}
+	changedFiles := h.filesForPathFilter(ctx, stackID, forge, repoURL, event, triggerPaths)
 	if !pathsMatchAnyGlob(triggerPaths, changedFiles) {
 		h.recordDelivery(orgID, stackID, forge, eventType, deliveryID, payload, "skipped", "path_filter_no_match", nil)
 		return c.JSON(http.StatusOK, map[string]string{"status": "ignored", "reason": "no changed file matched trigger_paths"})

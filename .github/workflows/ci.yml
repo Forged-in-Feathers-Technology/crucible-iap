@@ -574,7 +574,7 @@ jobs:
   sign:
     name: Sign ${{ matrix.name }}
     runs-on: ubuntu-latest
-    needs: [docker, install-test, storage-upgrade-test]
+    needs: [docker, install-test, storage-upgrade-test, storage-migration]
     # Candidate and install jobs run only on canonical main/tag pushes.
     permissions:
       id-token: write
@@ -682,7 +682,7 @@ jobs:
   promote:
     name: Promote tested images
     runs-on: ubuntu-latest
-    needs: [docker, install-test, storage-upgrade-test, sign, verify-images, promotion-test]
+    needs: [docker, install-test, storage-upgrade-test, storage-migration, sign, verify-images, promotion-test]
     if: github.repository == 'Forged-in-Feathers-Technology/crucible-iap' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     concurrency:
       group: ${{ github.ref == 'refs/heads/main' && 'edge-promotion' || format('release-promotion-{0}', github.ref) }}

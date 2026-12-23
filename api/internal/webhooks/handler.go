@@ -15,6 +15,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
@@ -22,15 +23,25 @@ import (
 	"github.com/ponack/crucible-iap/internal/pagination"
 	"github.com/ponack/crucible-iap/internal/queue"
 	"github.com/ponack/crucible-iap/internal/quotas"
+	"github.com/ponack/crucible-iap/internal/vault"
 )
 
 type Handler struct {
-	pool *pgxpool.Pool
-	q    *queue.Client
+	pool       *pgxpool.Pool
+	q          *queue.Client
+	vault      *vault.Vault
+	httpClient *http.Client
+	githubAPI  string // overridable in tests
 }
 
-func NewHandler(pool *pgxpool.Pool, q *queue.Client) *Handler {
-	return &Handler{pool: pool, q: q}
+func NewHandler(pool *pgxpool.Pool, q *queue.Client, v *vault.Vault) *Handler {
+	return &Handler{
+		pool:       pool,
+		q:          q,
+		vault:      v,
+		httpClient: &http.Client{Timeout: 10 * time.Second},
+		githubAPI:  githubAPIBase,
+	}
 }
 
 // runnerAPIURL is the URL runner containers use to call back to the API (state
@@ -180,8 +191,10 @@ func (h *Handler) dispatchEvent(
 	// Per-stack monorepo path filter. When configured, the run is only created
 	// if at least one changed file matches at least one glob. Forges that
 	// don't include changed files in the webhook payload (Bitbucket / ADO
-	// push, all PR events) fall through to the existing gating.
-	if !pathsMatchAnyGlob(triggerPaths, event.changedFiles) {
+	// push) fall through to the existing gating. A pull_request payload never
+	// lists its files, so for those the list is fetched from the forge.
+	changedFiles := h.filesForPathFilter(ctx, stackID, forge, repoURL, event, triggerPaths)
+	if !pathsMatchAnyGlob(triggerPaths, changedFiles) {
 		h.recordDelivery(orgID, stackID, forge, eventType, deliveryID, payload, "skipped", "path_filter_no_match", nil)
 		return c.JSON(http.StatusOK, map[string]string{"status": "ignored", "reason": "no changed file matched trigger_paths"})
 	}

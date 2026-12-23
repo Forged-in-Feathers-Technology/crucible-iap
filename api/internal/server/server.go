@@ -158,7 +158,7 @@ func (s *Server) registerRoutes(store *storage.Client, q *queue.Client, policyHa
 	stateHandler := state.NewHandler(s.pool, store, v)
 	auditHandler := audit.NewHandler(s.pool)
 	settingsHandler := settings.NewHandler(s.pool, s.cfg, n)
-	webhookHandler := webhooks.NewHandler(s.pool, q)
+	webhookHandler := webhooks.NewHandler(s.pool, q, v)
 	orgHandler := orgs.NewHandler(s.pool)
 	outgoingHandler := outgoing.NewHandler(s.pool, v)
 	envVarHandler := envvars.NewHandler(s.pool, v)

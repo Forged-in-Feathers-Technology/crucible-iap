@@ -3,6 +3,7 @@ package policy_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/ponack/crucible-iap/internal/policy"
@@ -252,5 +253,19 @@ func TestEngine_CompileError(t *testing.T) {
 	err := e.Load(ctx, "p1", "bad", policy.TypePostPlan, `this is not valid rego !!!`)
 	if err == nil {
 		t.Error("expected compile error for invalid Rego, got nil")
+	}
+}
+
+func TestEvaluateByIDs_UnknownID(t *testing.T) {
+	ctx := context.Background()
+	e := policy.NewEngine()
+	if err := e.Load(ctx, "known", "allow", policy.TypePostPlan, allowAllPolicy); err != nil {
+		t.Fatal(err)
+	}
+	for _, ids := range [][]string{{"missing"}, {"known", "missing"}} {
+		_, records, err := e.EvaluateByIDs(ctx, ids, map[string]any{})
+		if err == nil || !strings.Contains(err.Error(), "missing") || len(records) != 0 {
+			t.Errorf("ids=%v records=%v err=%v", ids, records, err)
+		}
 	}
 }

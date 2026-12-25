@@ -133,10 +133,16 @@ type RunWorker struct {
 	finalizer    *runs.Finalizer
 }
 
-// Timeout returns -1 so River does not impose its own job-level timeout.
-// The runner manages the real timeout internally via streamAndWait.
-// River's default (1 minute) would cancel long-running infrastructure jobs.
-func (w *RunWorker) Timeout(*river.Job[queue.RunJobArgs]) time.Duration { return -1 }
+// Timeout keeps River rescue beyond the longest permitted run and a completion
+// margin. A negative timeout disables execution deadlines but leaves River's
+// one-hour rescue horizon in force. The runner enforces the real job timeout.
+func (w *RunWorker) Timeout(*river.Job[queue.RunJobArgs]) time.Duration {
+	minutes := settings.MaxJobTimeoutMinutes
+	if w.cfg != nil {
+		minutes = max(minutes, w.cfg.RunnerJobTimeoutMinutes)
+	}
+	return time.Duration(minutes+60) * time.Minute
+}
 
 func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) error {
 	args := job.Args

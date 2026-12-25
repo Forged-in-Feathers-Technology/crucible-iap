@@ -60,7 +60,7 @@ func TestExecute_RunningContainerOfSameRun(t *testing.T) {
 			id := d.Seed("crucible-run-01234567-tracked", map[string]string{"io.crucible.run-id": spec.RunID}, true)
 			var out bytes.Buffer
 			stopped, err := NewWithDocker(inspectDocker{DockerAPI: d, state: state, id: id}, cfg).ExecuteConfirmed(context.Background(), spec, &out)
-			if err == nil || stopped || !strings.Contains(out.String(), "still running") {
+			if !errors.Is(err, ErrContainerRunning) || stopped || !strings.Contains(out.String(), "still running") {
 				t.Fatalf("stopped=%v err=%v log=%s", stopped, err, &out)
 			}
 			if len(d.Events()) != 0 {

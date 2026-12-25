@@ -44,6 +44,8 @@ func (r *Runner) watchCancellation(ctx context.Context, id, runID string, lookup
 	watchCtx, cancel := context.WithCancel(ctx)
 	w := &cancelWatch{done: make(chan struct{}), cancel: cancel}
 	go func() {
+		// Publish the result before closing logs wakes the streaming goroutine.
+		defer logs.Close()
 		defer close(w.done)
 		ticker := time.NewTicker(cancelPollInterval)
 		defer ticker.Stop()
@@ -56,12 +58,10 @@ func (r *Runner) watchCancellation(ctx context.Context, id, runID string, lookup
 			}
 			if status == "canceled" && watchCtx.Err() == nil {
 				w.result = cancelResult{canceled: true, stopped: r.stopCanceledContainer(id, runID)}
-				_ = logs.Close()
 				return
 			}
 			select {
 			case <-watchCtx.Done():
-				_ = logs.Close()
 				return
 			case <-ticker.C:
 			}

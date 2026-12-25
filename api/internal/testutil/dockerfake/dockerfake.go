@@ -122,6 +122,12 @@ func (e *Engine) ContainerInspect(_ context.Context, id string) (container.Inspe
 	if err != nil {
 		return container.InspectResponse{}, err
 	}
+	for key, instance := range e.containers {
+		if instance == c {
+			id = key
+			break
+		}
+	}
 	return container.InspectResponse{ContainerJSONBase: &container.ContainerJSONBase{ID: id, Name: c.name, State: &container.State{Running: c.running, ExitCode: int(c.exit)}}, Config: c.config}, nil
 }
 func (e *Engine) ContainerStart(_ context.Context, id string, _ container.StartOptions) error {
@@ -159,6 +165,9 @@ func (e *Engine) ContainerRemove(_ context.Context, id string, opts container.Re
 	c, err := e.find(id)
 	if err != nil {
 		return err
+	}
+	if c.running && !opts.Force {
+		return errdefs.ErrConflict
 	}
 	e.events = append(e.events, Event{Operation: "remove", ID: id, Name: c.name, Force: opts.Force})
 	e.end(c, 137)

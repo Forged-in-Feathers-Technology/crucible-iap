@@ -349,8 +349,9 @@ func (r *Runner) ExecuteConfirmed(ctx context.Context, spec JobSpec, logWriter i
 
 	logline(logWriter, "--- spawning container %s ---", containerName)
 
-	// Remove any leftover container from a previous failed attempt with the same name.
-	_ = r.docker.ContainerRemove(ctx, containerName, container.RemoveOptions{Force: true})
+	if err := r.prepareContainer(ctx, containerName, spec.RunID, logWriter); err != nil {
+		return false, err
+	}
 
 	// Scoped environment: credentials injected as env vars, never in the image.
 	// No object-store credential is ever part of it (SEC-03); see runEnv.
@@ -390,6 +391,7 @@ func (r *Runner) createContainer(ctx context.Context, spec JobSpec, img, contain
 	resp, err := r.docker.ContainerCreate(ctx,
 		&container.Config{
 			Image:           img,
+			Labels:          map[string]string{RunIDLabel: spec.RunID, RunTypeLabel: spec.RunType},
 			Env:             env,
 			NetworkDisabled: false, // egress needed for cloud provider APIs
 			StopTimeout:     timeoutPtr(30),
@@ -440,11 +442,9 @@ func (r *Runner) createContainer(ctx context.Context, spec JobSpec, img, contain
 // waits for the container to exit. Returns an error if the container exits
 // non-zero or the timeout is exceeded.
 //
-// runCtx is derived from context.Background() (not from the River job ctx) so
-// that River's own job-level timeout — which defaults to 1 minute — does not
-// cancel long-running infrastructure jobs. The River job ctx is still watched:
-// if it is cancelled (server shutdown) we cancel runCtx early so the log stream
-// is closed promptly.
+// The run context carries the runner deadline and shutdown. River's rescue
+// deadline exceeds the maximum runner timeout. Cancellation polling closes the
+// reader after bounded cleanup so a live log stream cannot prevent termination.
 func (r *Runner) streamAndWait(ctx context.Context, containerID string, spec JobSpec, timeoutMins int, logWriter io.Writer) (exited bool, err error) {
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMins)*time.Minute)
 	defer cancel()

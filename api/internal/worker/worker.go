@@ -157,9 +157,11 @@ func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) 
 	}
 	w.auditStatus(ctx, orgID, args.RunID, "preparing")
 	defer func() {
-		_, _ = w.pool.Exec(context.Background(), "SELECT pg_notify($1, $2)", RunLogChannel(args.RunID), "[DONE]")
+		if !errors.Is(err, runner.ErrContainerRunning) {
+			_, _ = w.pool.Exec(context.Background(), "SELECT pg_notify($1, $2)", RunLogChannel(args.RunID), "[DONE]")
+		}
 	}()
-	if err := w.workClaimed(ctx, orgID, runType, args); err != nil {
+	if err = w.workClaimed(ctx, orgID, runType, args); err != nil {
 		return river.JobCancel(err)
 	}
 	return nil
@@ -229,6 +231,10 @@ func (w *RunWorker) workClaimed(ctx context.Context, orgID, runType string, args
 	}
 
 	runErr := w.execute(ctx, log, spec, logWriter)
+	if errors.Is(runErr, runner.ErrContainerRunning) {
+		log.Warn("earlier attempt container is still running; leaving it alone", "err", runErr)
+		return runErr
+	}
 
 	return w.finishRunnerResult(log, orgID, args, runErr, logWriter, &logBuf)
 }

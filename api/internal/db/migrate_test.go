@@ -24,7 +24,11 @@ func isolatedDatabase(t *testing.T) (string, string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	admin, err := pgx.Connect(ctx, raw)
+	adminCfg, err := pgxpool.ParseConfig(raw)
+	if err != nil {
+		t.Fatal("TEST_DATABASE_URL did not parse")
+	}
+	admin, err := pgx.ConnectConfig(ctx, adminCfg.ConnConfig)
 	if err != nil {
 		t.Fatal(err)
 	}

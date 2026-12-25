@@ -6,6 +6,7 @@ package runs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -81,7 +82,12 @@ func (f *Finalizer) completePlanPhase(ctx context.Context, log *slog.Logger, org
 	denied, requiresApproval, err := f.evaluatePlanPolicies(ctx, log, args)
 	if err != nil {
 		log.Error("policy evaluation failed", "run_id", args.RunID, "err", err)
-		details, _ := json.Marshal(map[string]any{"run_id": args.RunID, "error": err.Error()})
+		var loadErr *policies.LoadError
+		var policyIDs []string
+		if errors.As(err, &loadErr) {
+			policyIDs = loadErr.IDs
+		}
+		details, _ := json.Marshal(map[string]any{"run_id": args.RunID, "policy_ids": policyIDs, "error": err.Error()})
 		audit.Record(ctx, f.pool, audit.Event{ActorType: "runner", Action: "policy.error", ResourceID: args.RunID, ResourceType: "run", OrgID: orgID, Context: details})
 		return f.Fail(ctx, orgID, args.RunID, err)
 	}

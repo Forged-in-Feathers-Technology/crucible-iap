@@ -9,7 +9,9 @@ import (
 	"log/slog"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/ponack/crucible-iap/internal/audit"
 	"github.com/ponack/crucible-iap/internal/notify"
+	"github.com/ponack/crucible-iap/internal/policies"
 	"github.com/ponack/crucible-iap/internal/policy"
 	"github.com/ponack/crucible-iap/internal/queue"
 	"github.com/ponack/crucible-iap/internal/statebackend"
@@ -32,6 +34,7 @@ type stateReader interface {
 type ValidationWorker struct {
 	river.WorkerDefaults[queue.ValidationArgs]
 	pool     *pgxpool.Pool
+	policyDB policies.Queryer
 	reader   stateReader
 	engine   *policy.Engine
 	notifier *notify.Notifier
@@ -42,7 +45,7 @@ type ValidationWorker struct {
 // an external S3/GCS/Azure backend are validated against that backend and a
 // missing state object is never read as empty state.
 func NewValidationWorker(pool *pgxpool.Pool, s *storage.Client, v *vault.Vault, e *policy.Engine, n *notify.Notifier, baseURL string) *ValidationWorker {
-	return &ValidationWorker{pool: pool, reader: statebackend.NewReader(pool, s, v), engine: e, notifier: n, baseURL: baseURL}
+	return &ValidationWorker{pool: pool, policyDB: pool, reader: statebackend.NewReader(pool, s, v), engine: e, notifier: n, baseURL: baseURL}
 }
 
 type validationDetail struct {
@@ -67,7 +70,7 @@ func (w *ValidationWorker) Work(ctx context.Context, job *river.Job[queue.Valida
 	// Fetch policy IDs for this stack (validation type only).
 	policyIDs, err := w.loadValidationPolicyIDs(ctx, stackID, orgID)
 	if err != nil {
-		return fmt.Errorf("load policy ids: %w", err)
+		return w.policyFailure(ctx, stackID, orgID, nil, fmt.Errorf("load stack %s policy ids: %w", stackID, err))
 	}
 	if len(policyIDs) == 0 {
 		log.Info("validation: no validation policies attached, skipping", "stack_id", stackID)
@@ -83,9 +86,9 @@ func (w *ValidationWorker) Work(ctx context.Context, job *river.Job[queue.Valida
 	}
 
 	input := map[string]any{"state": stateInput}
-	_, records, err := w.engine.EvaluateByIDs(ctx, policyIDs, input)
+	_, records, err := policies.EvaluateCurrentByIDs(ctx, w.policyDB, w.engine, policyIDs, input)
 	if err != nil {
-		return fmt.Errorf("evaluate policies: %w", err)
+		return w.policyFailure(ctx, stackID, orgID, policyIDs, fmt.Errorf("evaluate policies: %w", err))
 	}
 
 	status, denyCount, warnCount, details := summarise(records)
@@ -108,7 +111,7 @@ func (w *ValidationWorker) Work(ctx context.Context, job *river.Job[queue.Valida
 }
 
 func (w *ValidationWorker) loadValidationPolicyIDs(ctx context.Context, stackID, orgID string) ([]string, error) {
-	rows, err := w.pool.Query(ctx, `
+	rows, err := w.policyDB.Query(ctx, `
 		SELECT p.id FROM policies p
 		JOIN stacks s ON s.id = $1
 		WHERE p.type = 'validation'
@@ -122,17 +125,18 @@ func (w *ValidationWorker) loadValidationPolicyIDs(ctx context.Context, stackID,
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	return policies.CollectIDs(rows)
+}
 
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			continue
-		}
-		ids = append(ids, id)
+// policyFailure records a failed gate without claiming validation passed. The
+// error is visible in both the job result and the stack audit trail.
+func (w *ValidationWorker) policyFailure(ctx context.Context, stackID, orgID string, ids []string, cause error) error {
+	details, _ := json.Marshal(map[string]any{"policy_ids": ids, "error": cause.Error()})
+	audit.Record(ctx, w.pool, audit.Event{ActorType: "worker", Action: "policy.error", ResourceID: stackID, ResourceType: "stack", OrgID: orgID, Context: details})
+	if err := w.markValidated(ctx, stackID, "unknown", 0, 0, nil); err != nil {
+		slog.Error("validation: mark policy failure", "stack_id", stackID, "err", err)
 	}
-	return ids, nil
+	return cause
 }
 
 // stateStatusForError maps a state read failure to the validation status:

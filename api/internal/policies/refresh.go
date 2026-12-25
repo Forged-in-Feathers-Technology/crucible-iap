@@ -14,9 +14,23 @@ type Queryer interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
+// LoadError identifies the requested policy set without storing policy source.
+type LoadError struct {
+	IDs   []string
+	Cause error
+}
+
+func (e *LoadError) Error() string { return e.Cause.Error() }
+func (e *LoadError) Unwrap() error { return e.Cause }
+
 // EvaluateCurrentByIDs loads every requested policy before consulting compilation
 // caches. A cached allow can never hide a missing, inactive or unreadable row.
-func EvaluateCurrentByIDs(ctx context.Context, db Queryer, engine *policy.Engine, ids []string, input map[string]any) (policy.Result, []policy.EvalRecord, error) {
+func EvaluateCurrentByIDs(ctx context.Context, db Queryer, engine *policy.Engine, ids []string, input map[string]any) (result policy.Result, records []policy.EvalRecord, err error) {
+	defer func() {
+		if err != nil {
+			err = &LoadError{IDs: append([]string(nil), ids...), Cause: err}
+		}
+	}()
 	if len(ids) == 0 {
 		return policy.Result{Allow: true}, nil, nil
 	}

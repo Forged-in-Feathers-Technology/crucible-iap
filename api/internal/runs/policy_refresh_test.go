@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ponack/crucible-iap/internal/policy"
 	"github.com/ponack/crucible-iap/internal/queue"
 	"github.com/ponack/crucible-iap/internal/testutil"
@@ -34,35 +35,8 @@ func testFinalizerPolicyRefresh(t *testing.T, mode string, wantError bool) {
 	ctx := context.Background()
 	f, pool, org, stack := terminalFinalizer(t)
 	run := testutil.InsertRun(t, pool, stack, "planning", "tracked")
-	var id string
-	body := freshDeny
-	if mode == "edited" {
-		body = freshAllow
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO policies(org_id,name,type,body) VALUES($1,'fresh-policy','post_plan',$2) RETURNING id`, org, body).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO stack_policies(stack_id,policy_id) VALUES($1,$2)`, stack, id); err != nil {
-		t.Fatal(err)
-	}
-	if mode == "edited" {
-		if err := f.engine.Load(ctx, id, "fresh-policy", policy.TypePostPlan, freshAllow); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := pool.Exec(ctx, `UPDATE policies SET body=$1,updated_at=now()+interval '1 second' WHERE id=$2`, freshDeny, id); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if mode == "inactive" {
-		if _, err := pool.Exec(ctx, `UPDATE policies SET is_active=false WHERE id=$1`, id); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if mode == "compile" {
-		if _, err := pool.Exec(ctx, `UPDATE policies SET body='not valid rego' WHERE id=$1`, id); err != nil {
-			t.Fatal(err)
-		}
-	}
+	id := seedRefreshPolicy(t, f, pool, org, stack, mode)
+
 	args := queue.RunJobArgs{RunID: run, StackID: stack, RunType: "tracked", Tool: "opentofu", AutoApply: true}
 	err := f.Complete(ctx, slog.Default(), org, args)
 	if err == nil {
@@ -98,6 +72,41 @@ func testFinalizerPolicyRefresh(t *testing.T, mode string, wantError bool) {
 			t.Errorf("denying policy results=%d want1", results)
 		}
 	}
+}
+
+func seedRefreshPolicy(t *testing.T, f *Finalizer, pool *pgxpool.Pool, org, stack, mode string) string {
+	t.Helper()
+	ctx := context.Background()
+	var id string
+	body := freshDeny
+	if mode == "edited" {
+		body = freshAllow
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO policies(org_id,name,type,body) VALUES($1,'fresh-policy','post_plan',$2) RETURNING id`, org, body).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO stack_policies(stack_id,policy_id) VALUES($1,$2)`, stack, id); err != nil {
+		t.Fatal(err)
+	}
+	if mode == "edited" {
+		if err := f.engine.Load(ctx, id, "fresh-policy", policy.TypePostPlan, freshAllow); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE policies SET body=$1,updated_at=now()+interval '1 second' WHERE id=$2`, freshDeny, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if mode == "inactive" {
+		if _, err := pool.Exec(ctx, `UPDATE policies SET is_active=false WHERE id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if mode == "compile" {
+		if _, err := pool.Exec(ctx, `UPDATE policies SET body='not valid rego' WHERE id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return id
 }
 
 func TestFinalizer_PolicyEnumerationFailureFailsClosed(t *testing.T) {

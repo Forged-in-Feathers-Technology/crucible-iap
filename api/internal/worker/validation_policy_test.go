@@ -10,6 +10,7 @@ import (
 	"github.com/ponack/crucible-iap/internal/policy"
 	"github.com/ponack/crucible-iap/internal/queue"
 	"github.com/ponack/crucible-iap/internal/testutil"
+	"github.com/ponack/crucible-iap/internal/testutil/policyfake"
 	"github.com/riverqueue/river"
 )
 
@@ -23,7 +24,7 @@ func validationPolicyFixture(t *testing.T, body string) (*ValidationWorker, *pgx
 	pool := testutil.Pool(t)
 	org := testutil.InsertOrg(t, pool)
 	stack := testutil.InsertStack(t, pool, org)
-	w := &ValidationWorker{pool: pool, engine: policy.NewEngine(), reader: fakeStateReader{data: []byte(`{"resources":[]}`)}}
+	w := &ValidationWorker{pool: pool, policyDB: pool, engine: policy.NewEngine(), reader: fakeStateReader{data: []byte(`{"resources":[]}`)}}
 	var id string
 	if err := pool.QueryRow(context.Background(), `INSERT INTO policies(org_id,name,type,body) VALUES($1,'validation','validation',$2) RETURNING id`, org, body).Scan(&id); err != nil {
 		t.Fatal(err)
@@ -78,6 +79,41 @@ func TestValidationWorker_PolicyLoadFailure(t *testing.T) {
 			}
 			if status == "pass" {
 				t.Error("policy load failure marked validation pass")
+			}
+		})
+	}
+}
+
+func TestValidationWorker_PolicyRowsError(t *testing.T) {
+	for _, mode := range []string{"scan", "rows", "query", "load"} {
+		t.Run(mode, func(t *testing.T) {
+			w, pool, _, stack, id := validationPolicyFixture(t, validationAllow)
+			if _, err := pool.Exec(context.Background(), `UPDATE stacks SET validation_status='pass' WHERE id=$1`, stack); err != nil {
+				t.Fatal(err)
+			}
+			fault := policyfake.Queryer{DB: pool, Match: "SELECT p.id", ScanFailure: mode == "scan", RowsFailure: mode == "rows", QueryFailure: mode == "query"}
+			if mode == "load" {
+				fault.Match = "SELECT id, name"
+				fault.QueryFailure = true
+			}
+			w.policyDB = fault
+			err := w.Work(context.Background(), &river.Job[queue.ValidationArgs]{Args: queue.ValidationArgs{StackID: stack}})
+			if err == nil {
+				t.Fatal("partial/error policy list accepted")
+			}
+			if mode == "load" && !strings.Contains(err.Error(), id) {
+				t.Fatalf("error=%v lacksID=%s", err, id)
+			}
+			var status string
+			var audits int
+			if err := pool.QueryRow(context.Background(), `SELECT validation_status FROM stacks WHERE id=$1`, stack).Scan(&status); err != nil {
+				t.Fatal(err)
+			}
+			if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_events WHERE resource_id=$1 AND action='policy.error'`, stack).Scan(&audits); err != nil {
+				t.Fatal(err)
+			}
+			if status != "unknown" || audits != 1 {
+				t.Fatalf("status=%s audits=%d", status, audits)
 			}
 		})
 	}

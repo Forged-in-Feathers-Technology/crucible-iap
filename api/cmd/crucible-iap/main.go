@@ -69,6 +69,7 @@ func runServe() {
 	}
 
 	setupLogger(cfg.Env)
+	slog.Info("database configuration", "source", cfg.DatabaseSource())
 
 	if err := db.Migrate(cfg.DatabaseURL(), false); err != nil {
 		slog.Error("migration failed", "err", err)
@@ -136,6 +137,7 @@ func runWorker() {
 	}
 
 	setupLogger(cfg.Env)
+	slog.Info("database configuration", "source", cfg.DatabaseSource())
 
 	pool, err := db.Connect(context.Background(), cfg.DatabaseURL())
 	if err != nil {
@@ -225,6 +227,8 @@ func runMigrate() {
 		slog.Error("failed to load config", "err", err)
 		os.Exit(1)
 	}
+
+	slog.Info("database configuration", "source", cfg.DatabaseSource())
 
 	down := len(os.Args) > 2 && os.Args[2] == "--down"
 

@@ -4,7 +4,9 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -24,6 +26,8 @@ type Config struct {
 	SecretKey  string `mapstructure:"CRUCIBLE_SECRET_KEY"`
 
 	// Database
+	DatabaseURLRaw   string `mapstructure:"DATABASE_URL"`
+	PostgresSSLMode  string `mapstructure:"POSTGRES_SSLMODE"`
 	PostgresHost     string `mapstructure:"POSTGRES_HOST"`
 	PostgresPort     int    `mapstructure:"POSTGRES_PORT"`
 	PostgresDB       string `mapstructure:"POSTGRES_DB"`
@@ -107,6 +111,8 @@ func Load() (*Config, error) {
 	v.SetDefault("LOCAL_AUTH_ENABLED", false)
 	v.SetDefault("LOCAL_AUTH_EMAIL", "")
 	v.SetDefault("LOCAL_AUTH_PASSWORD", "")
+	v.SetDefault("DATABASE_URL", "")
+	v.SetDefault("POSTGRES_SSLMODE", "disable")
 	v.SetDefault("POSTGRES_HOST", "localhost")
 	v.SetDefault("POSTGRES_PORT", 5432)
 	v.SetDefault("POSTGRES_DB", "crucible")
@@ -225,12 +231,31 @@ func validateRunnerLimits(memLimit, cpuLimit string) error {
 	return nil
 }
 
+// DatabaseURL preserves an explicit pgx DSN, including multi-host and pool options.
 func (c *Config) DatabaseURL() string {
-	return fmt.Sprintf(
-		"postgres://%s:%s@%s:%d/%s?sslmode=disable",
-		c.PostgresUser, c.PostgresPassword,
-		c.PostgresHost, c.PostgresPort, c.PostgresDB,
-	)
+	if c.DatabaseURLRaw != "" {
+		return c.DatabaseURLRaw
+	}
+	mode := c.PostgresSSLMode
+	if mode == "" {
+		mode = "disable"
+	}
+	u := url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(c.PostgresUser, c.PostgresPassword),
+		Host:     net.JoinHostPort(c.PostgresHost, strconv.Itoa(c.PostgresPort)),
+		Path:     "/" + c.PostgresDB,
+		RawQuery: url.Values{"sslmode": {mode}}.Encode(),
+	}
+	return u.String()
+}
+
+// DatabaseSource is safe to log; it never returns the DSN or credentials.
+func (c *Config) DatabaseSource() string {
+	if c.DatabaseURLRaw != "" {
+		return "DATABASE_URL"
+	}
+	return "POSTGRES_*"
 }
 
 func (c *Config) IsDev() bool {

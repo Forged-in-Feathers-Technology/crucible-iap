@@ -718,6 +718,8 @@ runner image too old (contract none, need 2); pull <image>
 
 A per-stack custom `runner_image` without the label, or below the minimum, only gets a warning line in the run log and the run proceeds. Images built `FROM` the official runner inherit the label.
 
+Pull the current runner image to get graceful cancellation. On cancel, the current entrypoint forwards an interrupt to the running tool, allowing up to 30 seconds to release its state lock before the container is killed. A runner image from before this release does not forward that interrupt and may be killed after the grace period with a state lock still held. Custom images inherit this behavior only if they are built from the official runner and keep its entrypoint.
+
 ### Pulumi state
 
 Crucible holds the state of a Pulumi stack unless you give it a backend of your own. There is nothing to configure beyond the passphrase.
@@ -757,7 +759,7 @@ Crucible never copies state between backends. A run that would switch backend st
 
 - **Changed state:** an apply is refused if state changed since its preview. Start a new run.
 - **Interrupted operations:** check the cloud account, import or delete anything orphaned, acknowledge on the State tab, then run a new preview.
-- **External apply not confirmed stopped:** canceling a run does not stop its container, and an external backend's credentials outlive Crucible's token. Until Crucible has evidence that the container stopped, the stack cannot switch backend or start another apply. The built-in worker and current agents report this themselves. After the run's deadline, or for an older agent that cannot report it, check the runner host, then use **I have checked it stopped** on the State tab. Upgrade agents to avoid doing this after every external apply.
+- **External apply not confirmed stopped:** canceling a run stops its container, first with an interrupt and up to 30 seconds to finish, then by force. An external backend's credentials outlive Crucible's token, and an older agent or a lost host may still be unable to confirm that execution stopped. Until Crucible has evidence that the container stopped, the stack cannot switch backend or start another apply. The built-in worker and current agents report this themselves. After the run's deadline, or for an older agent that cannot report it, check the runner host, then use **I have checked it stopped** on the State tab. Upgrade agents to avoid doing this after every external apply.
 
 ### Move Pulumi state out of MinIO
 
@@ -1138,7 +1140,8 @@ By default every run executes inside an ephemeral Docker container on the same h
 2. You run one or more `crucible-agent` processes on any host that has Docker access.
 3. Each agent polls `POST /api/v1/agent/claim` every 5 seconds. When a queued run is available the server marks it `preparing` and returns a job spec.
 4. The agent executes the run in a Docker container (same runner images as the built-in worker), streams logs back in real time, and reports the outcome.
-5. The server drives all post-execution logic — policy evaluation, auto-apply, downstream triggers, drift remediation — exactly as it does for built-in runs.
+5. While the run executes, the agent asks the API every few seconds whether it was canceled. Cancellation stops the container with the same 30-second grace period as the built-in worker. This requires an agent and an API of this release; with an older one on either side, the container runs to its end.
+6. The server drives all post-execution logic — policy evaluation, auto-apply, downstream triggers, drift remediation — exactly as it does for built-in runs.
 
 There is **no server-side limit** on how many agent processes connect to a pool. Multiple agents race for work via `FOR UPDATE SKIP LOCKED`; only one wins each claim. Each agent enforces its own per-process concurrency cap via `CRUCIBLE_CAPACITY`.
 
@@ -1250,7 +1253,7 @@ Stacks assigned to a deleted pool fall back to the built-in runner automatically
 ### Security considerations
 
 - Pool tokens are stored bcrypt-hashed in the database. A stolen database dump does not expose usable tokens.
-- Each claimed run receives a short-lived JWT (valid for the job timeout + 5 minutes) for internal callbacks. The pool token is never forwarded to runner containers.
+- Each claimed run receives a short-lived JWT (valid for the job timeout + 5 minutes) for internal callbacks. This token also lets the agent read the status of that one run. The pool token is never forwarded to runner containers.
 - Agents receive decrypted environment variables and VCS tokens at claim time over TLS. Ensure `CRUCIBLE_API_URL` uses HTTPS in production.
 - The agent host must be able to reach `CRUCIBLE_API_URL`. The Crucible server does not initiate outbound connections to agents.
 

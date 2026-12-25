@@ -177,3 +177,54 @@ func TestRunWorker_StatusLookupErrorKeepsRunning(t *testing.T) {
 		}
 	}
 }
+
+func TestRunWorker_EarlierAttemptStillRunning(t *testing.T) {
+	h := newRunHarness(t, 0)
+	job := h.job(t, "queued", "tracked")
+	h.docker.Seed("crucible-run-"+job.Args.RunID[:8]+"-tracked", map[string]string{"io.crucible.run-id": job.Args.RunID}, true)
+	store := h.w.storage.(*memoryLog)
+	store.logs[job.Args.RunID] = []byte("earlier attempt log")
+	conn, err := h.pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(context.Background(), "LISTEN "+RunLogChannel(job.Args.RunID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.w.Work(context.Background(), job); err == nil {
+		t.Fatal("live prior attempt should cancel job")
+	}
+	var status string
+	_ = h.pool.QueryRow(context.Background(), "SELECT status FROM runs WHERE id=$1", job.Args.RunID).Scan(&status)
+	if status != "planning" {
+		t.Fatalf("prior run status=%s", status)
+	}
+	store.mu.Lock()
+	out := string(store.logs[job.Args.RunID])
+	store.mu.Unlock()
+	if out != "earlier attempt log" {
+		t.Fatal("prior log overwritten")
+	}
+	for _, e := range h.docker.Events() {
+		if e.Operation == "remove" || e.Operation == "stop" || e.Operation == "start" {
+			t.Fatalf("prior attempt touched:%+v", e)
+		}
+	}
+	var failures int
+	_ = h.pool.QueryRow(context.Background(), "SELECT count(*) FROM audit_events WHERE resource_id=$1 AND action='run.failed'", job.Args.RunID).Scan(&failures)
+	if failures != 0 {
+		t.Fatal("failed audit for prior attempt")
+	}
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		n, _ := conn.Conn().WaitForNotification(ctx)
+		cancel()
+		if n == nil {
+			break
+		}
+		if n.Payload == "[DONE]" {
+			t.Fatal("DONE terminated earlier log stream")
+		}
+	}
+}

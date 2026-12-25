@@ -91,6 +91,11 @@ func (w *ValidationWorker) Work(ctx context.Context, job *river.Job[queue.Valida
 		return w.policyFailure(ctx, stackID, orgID, policyIDs, fmt.Errorf("evaluate policies: %w", err))
 	}
 
+	// Every attached policy is switched off, so nothing was checked.
+	if len(records) == 0 {
+		return w.markValidated(ctx, stackID, "unknown", 0, 0, nil)
+	}
+
 	status, denyCount, warnCount, details := summarise(records)
 
 	if err := w.markValidated(ctx, stackID, status, denyCount, warnCount, details); err != nil {

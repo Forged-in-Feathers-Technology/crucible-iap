@@ -24,7 +24,8 @@ func (e *LoadError) Error() string { return e.Cause.Error() }
 func (e *LoadError) Unwrap() error { return e.Cause }
 
 // EvaluateCurrentByIDs loads every requested policy before consulting compilation
-// caches. A cached allow can never hide a missing, inactive or unreadable row.
+// caches. A cached allow can never hide a missing or unreadable row. A policy
+// that has been deactivated is switched off: it is left out and yields no record.
 func EvaluateCurrentByIDs(ctx context.Context, db Queryer, engine *policy.Engine, ids []string, input map[string]any) (result policy.Result, records []policy.EvalRecord, err error) {
 	defer func() {
 		if err != nil {
@@ -40,16 +41,15 @@ func EvaluateCurrentByIDs(ctx context.Context, db Queryer, engine *policy.Engine
 	}
 	defer rows.Close()
 	sources := make(map[string]policy.VersionedPolicy, len(ids))
+	inactive := make(map[string]bool, len(ids))
 	for rows.Next() {
 		var p policy.VersionedPolicy
 		var active bool
 		if err := rows.Scan(&p.ID, &p.Name, &p.Type, &p.Source, &p.UpdatedAt, &active); err != nil {
 			return policy.Result{}, nil, fmt.Errorf("scan policies %v: %w", ids, err)
 		}
-		if !active {
-			return policy.Result{}, nil, fmt.Errorf("policy %s is inactive", p.ID)
-		}
 		sources[p.ID] = p
+		inactive[p.ID] = !active
 	}
 	if err := rows.Err(); err != nil {
 		return policy.Result{}, nil, fmt.Errorf("read policies %v: %w", ids, err)
@@ -66,7 +66,9 @@ func EvaluateCurrentByIDs(ctx context.Context, db Queryer, engine *policy.Engine
 		if !ok {
 			return policy.Result{}, nil, fmt.Errorf("policy %s not found", id)
 		}
-		snapshot = append(snapshot, p)
+		if !inactive[id] {
+			snapshot = append(snapshot, p)
+		}
 		delete(sources, id)
 	}
 	return engine.EvaluateSnapshot(ctx, snapshot, input)

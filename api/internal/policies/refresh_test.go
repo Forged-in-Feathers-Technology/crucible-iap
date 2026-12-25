@@ -69,6 +69,7 @@ func TestPolicyRefresh_CachedFailures(t *testing.T) {
 		})
 	}
 }
+
 // Deactivating a policy switches it off; it is not a load failure.
 func TestPolicyRefresh_InactiveSkipped(t *testing.T) {
 	pool, e, id := refreshFixture(t)

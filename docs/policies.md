@@ -388,6 +388,8 @@ To set a policy as an org default:
 2. Toggle **Set as org default** (admin-only; the toggle is hidden for non-admins)
 3. Click **Save**
 
+Deactivating a policy switches it off everywhere it is attached, including as an org default: it is not evaluated and does not block runs. A stack whose validation policies are all deactivated shows as not validated. An active policy that cannot be loaded or compiled fails the run.
+
 Policies marked as org defaults show an **Org default** badge in the policy list. They are evaluated on every run alongside any stack-specific policies. Removing the org-default flag does not delete the policy — it simply stops being applied automatically.
 
 ---

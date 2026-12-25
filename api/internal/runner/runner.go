@@ -28,6 +28,7 @@ import (
 
 // JobSpec defines what the runner needs to execute.
 type JobSpec struct {
+	RunStatus      func(context.Context) (string, error) // nil disables operator cancellation
 	RunID          string
 	StackID        string
 	Tool           string // opentofu | terraform | ansible | pulumi
@@ -342,6 +343,10 @@ func (r *Runner) ExecuteConfirmed(ctx context.Context, spec JobSpec, logWriter i
 		return true, fmt.Errorf("prepare image: %w", err)
 	}
 
+	if status, _ := currentRunStatus(ctx, spec.RunStatus); status == "canceled" {
+		return true, ErrRunCanceled
+	}
+
 	logline(logWriter, "--- spawning container %s ---", containerName)
 
 	// Remove any leftover container from a previous failed attempt with the same name.
@@ -357,7 +362,9 @@ func (r *Runner) ExecuteConfirmed(ctx context.Context, spec JobSpec, logWriter i
 	}
 	exited := false
 	defer func() {
-		removeErr := r.docker.ContainerRemove(context.Background(), containerID,
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), cleanupTimeout)
+		defer cleanupCancel()
+		removeErr := r.docker.ContainerRemove(cleanupCtx, containerID,
 			container.RemoveOptions{Force: true})
 		stopped = exited || removeErr == nil || cerrdefs.IsNotFound(removeErr)
 	}()
@@ -373,7 +380,7 @@ func (r *Runner) ExecuteConfirmed(ctx context.Context, spec JobSpec, logWriter i
 	if timeoutMins <= 0 {
 		timeoutMins = r.cfg.RunnerJobTimeoutMinutes
 	}
-	exited, err = r.streamAndWait(ctx, containerID, spec.RunID, timeoutMins, logWriter)
+	exited, err = r.streamAndWait(ctx, containerID, spec, timeoutMins, logWriter)
 	return exited, err
 }
 
@@ -438,51 +445,50 @@ func (r *Runner) createContainer(ctx context.Context, spec JobSpec, img, contain
 // cancel long-running infrastructure jobs. The River job ctx is still watched:
 // if it is cancelled (server shutdown) we cancel runCtx early so the log stream
 // is closed promptly.
-func (r *Runner) streamAndWait(ctx context.Context, containerID, runID string, timeoutMins int, logWriter io.Writer) (exited bool, err error) {
-	runCtx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMins)*time.Minute)
+func (r *Runner) streamAndWait(ctx context.Context, containerID string, spec JobSpec, timeoutMins int, logWriter io.Writer) (exited bool, err error) {
+	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMins)*time.Minute)
 	defer cancel()
-
-	// Propagate shutdown: if the River job context is cancelled for any reason
-	// other than our own timeout, cancel runCtx so the log stream is released.
-	go func() {
-		select {
-		case <-ctx.Done():
-			cancel()
-		case <-runCtx.Done():
-		}
-	}()
-
-	logs, err := r.docker.ContainerLogs(runCtx, containerID, container.LogsOptions{
-		ShowStdout: true,
-		ShowStderr: true,
-		Follow:     true,
-	})
+	logs, err := r.docker.ContainerLogs(runCtx, containerID, container.LogsOptions{ShowStdout: true, ShowStderr: true, Follow: true})
 	if err != nil {
 		return false, fmt.Errorf("attach logs: %w", err)
 	}
 	defer logs.Close()
-
-	// Docker multiplexes stdout/stderr with an 8-byte frame header per chunk.
-	// stdcopy.StdCopy strips those headers; plain io.Copy would emit binary garbage.
-	if _, err := stdcopy.StdCopy(logWriter, logWriter, logs); err != nil && err != context.Canceled {
-		slog.Warn("log stream interrupted", "run_id", runID, "err", err)
+	watcher := r.watchCancellation(runCtx, containerID, spec.RunID, spec.RunStatus, logs)
+	defer watcher.join()
+	// Only this goroutine writes the buffer; the watcher can close the reader.
+	if _, err := stdcopy.StdCopy(logWriter, logWriter, logs); err != nil && runCtx.Err() == nil {
+		slog.Warn("log stream interrupted", "run_id", spec.RunID, "err", err)
 	}
-
-	statusCh, errCh := r.docker.ContainerWait(context.Background(), containerID, container.WaitConditionNotRunning)
 	select {
+	case <-watcher.done:
+		if watcher.result.canceled {
+			return watcher.result.stopped, ErrRunCanceled
+		}
+	default:
+	}
+	statusCh, errCh := r.docker.ContainerWait(runCtx, containerID, container.WaitConditionNotRunning)
+	select {
+	case <-watcher.done:
+		if watcher.result.canceled {
+			return watcher.result.stopped, ErrRunCanceled
+		}
+		return false, runContextError(ctx, timeoutMins)
 	case status := <-statusCh:
 		if status.StatusCode != 0 {
 			return true, fmt.Errorf("runner exited with code %d", status.StatusCode)
 		}
+		return true, nil
 	case err := <-errCh:
 		return false, fmt.Errorf("container wait: %w", err)
 	case <-runCtx.Done():
-		if ctx.Err() != nil {
-			return false, fmt.Errorf("run aborted: server shutting down")
-		}
-		return false, fmt.Errorf("run timed out after %d minutes", timeoutMins)
+		return false, runContextError(ctx, timeoutMins)
 	}
-	return true, nil
+}
+func runContextError(ctx context.Context, timeoutMins int) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("run aborted: server shutting down")
+	}
+	return fmt.Errorf("run timed out after %d minutes", timeoutMins)
 }
 
 func timeoutPtr(i int) *int { return &i }

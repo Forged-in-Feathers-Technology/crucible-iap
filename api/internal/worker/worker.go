@@ -7,6 +7,7 @@ package worker
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -202,6 +203,7 @@ func (w *RunWorker) workClaimed(ctx context.Context, orgID, runType string, args
 		return w.refuse(ctx, log, orgID, args.RunID, err)
 	}
 	spec := runner.JobSpec{
+		RunStatus:      func(ctx context.Context) (string, error) { return runs.CurrentStatus(ctx, w.pool, args.RunID) },
 		RunID:          args.RunID,
 		StackID:        args.StackID,
 		Tool:           args.Tool,
@@ -228,9 +230,15 @@ func (w *RunWorker) workClaimed(ctx context.Context, orgID, runType string, args
 
 	runErr := w.execute(ctx, log, spec, logWriter)
 
+	return w.finishRunnerResult(log, orgID, args, runErr, logWriter, &logBuf)
+}
+
+func (w *RunWorker) finishRunnerResult(log *slog.Logger, orgID string, args queue.RunJobArgs, runErr error, logWriter io.Writer, logBuf *bytes.Buffer) error {
 	// If the runner itself failed (not the IaC tool), append the Go-level error
 	// so operators can see it in the run log rather than hunting server logs.
-	if runErr != nil {
+	if errors.Is(runErr, runner.ErrRunCanceled) {
+		fmt.Fprintln(logWriter, "\n[crucible] run canceled")
+	} else if runErr != nil {
 		fmt.Fprintf(logWriter, "\n[crucible] run failed: %v\n", runErr)
 	}
 
@@ -244,7 +252,9 @@ func (w *RunWorker) workClaimed(ctx context.Context, orgID, runType string, args
 	}
 
 	if runErr != nil {
-		go w.notifier.RunFinished(bg, args.RunID, false)
+		if !errors.Is(runErr, runner.ErrRunCanceled) {
+			go w.notifier.RunFinished(bg, args.RunID, false)
+		}
 		return w.failRun(bg, orgID, args.RunID, runErr)
 	}
 

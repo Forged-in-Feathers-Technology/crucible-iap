@@ -183,6 +183,8 @@ Check the result after any proxy change: log in from another machine and confirm
 | `CRUCIBLE_SECRET_KEY` | yes | — | JWT signing key — minimum 32 characters |
 | `CRUCIBLE_ENV` | no | `production` | `production` or `development` |
 | `POSTGRES_PASSWORD` | yes | — | PostgreSQL password |
+| `POSTGRES_SSLMODE` | no | `disable` | TLS mode used with the `POSTGRES_*` settings |
+| `DATABASE_URL` | no | — | Full connection string; replaces the `POSTGRES_*` settings. See [Database connection](#database-connection) |
 | `MINIO_SECRET_KEY` | yes | — | MinIO root password |
 | `LOCAL_AUTH_ENABLED` | no | `false` | Enable email/password login |
 | `LOCAL_AUTH_EMAIL` | if local | — | Admin email for local auth |
@@ -200,6 +202,28 @@ Check the result after any proxy change: log in from another machine and confirm
 | `CRUCIBLE_INSTANCE_ADMIN_EMAIL` | no | — | Email of the user who receives `is_instance_admin` on first login |
 | `CRUCIBLE_DISABLE_PERSONAL_ORGS` | no | `false` | Set `true` to skip auto-creating a personal org on login (MSP mode) |
 | `TRUSTED_PROXIES` | no | — (loopback, link-local and private ranges) | Comma-separated CIDRs of proxies trusted to report the client in `X-Forwarded-For`; replaces the default when set. See [Client IP and trusted proxies](#client-ip-and-trusted-proxies) |
+
+### Database connection
+
+By default the API and worker connect to the bundled Postgres, using the `POSTGRES_*`
+settings without TLS. Set `POSTGRES_SSLMODE` to change the TLS mode.
+
+`DATABASE_URL` takes precedence: when it is set it is used as written and every `POSTGRES_*`
+connection setting, including `POSTGRES_SSLMODE`, is ignored by the API, the worker and
+migrations. Each process logs which of the two it used, never the value.
+
+```bash
+DATABASE_URL=postgres://crucible:<password>@db1:5432,db2:5432/crucible?sslmode=verify-full&sslrootcert=/certs/ca.pem&target_session_attrs=read-write&pool_max_conns=10
+```
+
+- **Several hosts:** list them comma-separated. `target_session_attrs=read-write` picks the writable one.
+- **TLS:** `sslmode=verify-full` checks the certificate and host name. An `sslrootcert` path is read
+  inside the container, so mount the file into both `crucible-api` and `crucible-worker`.
+- **Pool size:** `pool_*` parameters apply to the application pool and are not used by migrations.
+- **Special characters:** percent-encode them in the user name and password.
+
+With Compose the bundled `postgres` service still starts and is still required by
+`depends_on`, even when `DATABASE_URL` points elsewhere.
 
 ### Runtime settings (UI-configurable)
 

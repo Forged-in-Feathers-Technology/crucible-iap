@@ -459,19 +459,23 @@ func (r *Runner) streamAndWait(ctx context.Context, containerID string, spec Job
 	if _, err := stdcopy.StdCopy(logWriter, logWriter, logs); err != nil && runCtx.Err() == nil {
 		slog.Warn("log stream interrupted", "run_id", spec.RunID, "err", err)
 	}
-	select {
-	case <-watcher.done:
-		if watcher.result.canceled {
-			return watcher.result.stopped, ErrRunCanceled
-		}
-	default:
+	if stopped, ok := watcher.canceled(); ok {
+		return stopped, ErrRunCanceled
 	}
+	exited, err = r.awaitExit(ctx, runCtx, containerID, timeoutMins, watcher)
+	// A cancellation explains whatever the wait saw, so it wins.
+	if stopped, ok := watcher.canceled(); ok {
+		return stopped, ErrRunCanceled
+	}
+	return exited, err
+}
+
+// awaitExit waits for the container to end. ctx is the process context and
+// runCtx adds the job timeout.
+func (r *Runner) awaitExit(ctx, runCtx context.Context, containerID string, timeoutMins int, watcher *cancelWatch) (exited bool, err error) {
 	statusCh, errCh := r.docker.ContainerWait(runCtx, containerID, container.WaitConditionNotRunning)
 	select {
 	case <-watcher.done:
-		if watcher.result.canceled {
-			return watcher.result.stopped, ErrRunCanceled
-		}
 		return false, runContextError(ctx, timeoutMins)
 	case status := <-statusCh:
 		if status.StatusCode != 0 {
@@ -479,6 +483,10 @@ func (r *Runner) streamAndWait(ctx context.Context, containerID string, spec Job
 		}
 		return true, nil
 	case err := <-errCh:
+		// The wait fails when runCtx ends; report why it ended.
+		if runCtx.Err() != nil {
+			return false, runContextError(ctx, timeoutMins)
+		}
 		return false, fmt.Errorf("container wait: %w", err)
 	case <-runCtx.Done():
 		return false, runContextError(ctx, timeoutMins)

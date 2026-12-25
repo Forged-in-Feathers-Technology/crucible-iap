@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/containerd/errdefs"
@@ -22,11 +23,23 @@ const (
 	cleanupTimeout      = 15 * time.Second
 )
 
-type cancelResult struct{ canceled, stopped bool }
 type cancelWatch struct {
 	done   chan struct{}
-	result cancelResult
 	cancel context.CancelFunc
+	// requested is set before the stop starts: the engine can end the log
+	// stream and the wait before ContainerStop returns.
+	requested atomic.Bool
+	stopped   bool // valid after done is closed
+}
+
+// canceled reports whether this watcher canceled the run and, if so, waits for
+// the cleanup to finish to learn whether the container is gone.
+func (w *cancelWatch) canceled() (stopped, ok bool) {
+	if !w.requested.Load() {
+		return false, false
+	}
+	<-w.done
+	return w.stopped, true
 }
 
 func currentRunStatus(ctx context.Context, lookup func(context.Context) (string, error)) (string, error) {
@@ -57,7 +70,8 @@ func (r *Runner) watchCancellation(ctx context.Context, id, runID string, lookup
 				warned = true
 			}
 			if status == "canceled" && watchCtx.Err() == nil {
-				w.result = cancelResult{canceled: true, stopped: r.stopCanceledContainer(id, runID)}
+				w.requested.Store(true)
+				w.stopped = r.stopCanceledContainer(id, runID)
 				return
 			}
 			select {

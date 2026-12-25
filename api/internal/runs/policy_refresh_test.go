@@ -26,8 +26,29 @@ func TestFinalizer_EditedPolicyAfterEngineStartDenies(t *testing.T) {
 	testFinalizerPolicyRefresh(t, "edited", false)
 }
 func TestFinalizer_PolicyLoadFailureFailsClosed(t *testing.T) {
-	for _, mode := range []string{"inactive", "compile"} {
-		t.Run(mode, func(t *testing.T) { testFinalizerPolicyRefresh(t, mode, true) })
+	t.Run("compile", func(t *testing.T) { testFinalizerPolicyRefresh(t, "compile", true) })
+}
+
+func TestFinalizer_InactivePolicyIsSkipped(t *testing.T) {
+	ctx := context.Background()
+	f, pool, org, stack := terminalFinalizer(t)
+	run := testutil.InsertRun(t, pool, stack, "planning", "tracked")
+	id := seedRefreshPolicy(t, f, pool, org, stack, "inactive")
+	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM river_job WHERE args->>'run_id'=$1`, run) })
+
+	args := queue.RunJobArgs{RunID: run, StackID: stack, RunType: "tracked", Tool: "opentofu", AutoApply: true}
+	if err := f.Complete(ctx, slog.Default(), org, args); err != nil {
+		t.Fatalf("inactive policy blocked the run: %v", err)
+	}
+	var jobs, results int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM river_job WHERE args->>'run_id'=$1`, run).Scan(&jobs); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM run_policy_results WHERE run_id=$1 AND policy_id=$2`, run, id).Scan(&results); err != nil {
+		t.Fatal(err)
+	}
+	if jobs != 1 || results != 0 {
+		t.Fatalf("jobs=%d results=%d, want apply queued and no result", jobs, results)
 	}
 }
 func testFinalizerPolicyRefresh(t *testing.T, mode string, wantError bool) {

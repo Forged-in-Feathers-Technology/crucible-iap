@@ -49,16 +49,13 @@ func TestValidationWorker_NewPolicyAfterEngineStart(t *testing.T) {
 	}
 }
 func TestValidationWorker_PolicyLoadFailure(t *testing.T) {
-	for _, mode := range []string{"inactive", "compile"} {
+	for _, mode := range []string{"compile"} {
 		t.Run(mode, func(t *testing.T) {
 			w, pool, _, stack, id := validationPolicyFixture(t, validationAllow)
 			if err := w.engine.Load(context.Background(), id, "validation", policy.TypeValidation, validationAllow); err != nil {
 				t.Fatal(err)
 			}
-			sql := `UPDATE policies SET is_active=false WHERE id=$1`
-			if mode == "compile" {
-				sql = `UPDATE policies SET body='invalid',updated_at=now()+interval '1 second' WHERE id=$1`
-			}
+			sql := `UPDATE policies SET body='invalid',updated_at=now()+interval '1 second' WHERE id=$1`
 			if _, err := pool.Exec(context.Background(), sql, id); err != nil {
 				t.Fatal(err)
 			}
@@ -81,6 +78,27 @@ func TestValidationWorker_PolicyLoadFailure(t *testing.T) {
 				t.Error("policy load failure marked validation pass")
 			}
 		})
+	}
+}
+
+// With every attached policy switched off nothing was checked, so no pass.
+func TestValidationWorker_InactivePolicyIsSkipped(t *testing.T) {
+	w, pool, _, stack, id := validationPolicyFixture(t, validationDeny)
+	if _, err := pool.Exec(context.Background(), `UPDATE policies SET is_active=false WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(context.Background(), `UPDATE stacks SET validation_status='fail' WHERE id=$1`, stack); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Work(context.Background(), &river.Job[queue.ValidationArgs]{Args: queue.ValidationArgs{StackID: stack}}); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	if err := pool.QueryRow(context.Background(), `SELECT validation_status FROM stacks WHERE id=$1`, stack).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "unknown" {
+		t.Fatalf("status=%s want unknown", status)
 	}
 }
 

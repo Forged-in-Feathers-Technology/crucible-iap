@@ -46,7 +46,7 @@ func assertCurrent(t *testing.T, db Queryer, e *policy.Engine, id string, want b
 	}
 }
 func TestPolicyRefresh_CachedFailures(t *testing.T) {
-	for _, mode := range []string{"delete", "inactive", "compile", "query", "scan", "rows"} {
+	for _, mode := range []string{"delete", "compile", "query", "scan", "rows"} {
 		t.Run(mode, func(t *testing.T) {
 			pool, e, id := refreshFixture(t)
 			assertCurrent(t, pool, e, id, true)
@@ -54,8 +54,6 @@ func TestPolicyRefresh_CachedFailures(t *testing.T) {
 			switch mode {
 			case "delete":
 				_, _ = pool.Exec(context.Background(), `DELETE FROM policies WHERE id=$1`, id)
-			case "inactive":
-				_, _ = pool.Exec(context.Background(), `UPDATE policies SET is_active=false WHERE id=$1`, id)
 			case "compile":
 				_, _ = pool.Exec(context.Background(), `UPDATE policies SET body='invalid secret_marker',updated_at=now()+interval '1 second' WHERE id=$1`, id)
 			default:
@@ -71,6 +69,19 @@ func TestPolicyRefresh_CachedFailures(t *testing.T) {
 		})
 	}
 }
+// Deactivating a policy switches it off; it is not a load failure.
+func TestPolicyRefresh_InactiveSkipped(t *testing.T) {
+	pool, e, id := refreshFixture(t)
+	assertCurrent(t, pool, e, id, true)
+	if _, err := pool.Exec(context.Background(), `UPDATE policies SET is_active=false, body='not valid rego' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	result, records, err := EvaluateCurrentByIDs(context.Background(), pool, e, []string{id, id}, map[string]any{})
+	if err != nil || !result.Allow || len(records) != 0 {
+		t.Fatalf("allow=%v records=%v err=%v", result.Allow, records, err)
+	}
+}
+
 func TestPolicyRefresh_EmptyIDs(t *testing.T) {
 	result, records, err := EvaluateCurrentByIDs(context.Background(), nil, nil, nil, nil)
 	if err != nil || !result.Allow || len(records) != 0 {

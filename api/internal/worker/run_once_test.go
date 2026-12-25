@@ -227,3 +227,31 @@ func TestRunWorker_LockedStackFailsOnce(t *testing.T) {
 		t.Fatalf("kind=%s starts=%d", e.Kind, h.docker.Starts())
 	}
 }
+
+func TestRunWorker_StaleHasNoSideEffects(t *testing.T) {
+	h := newRunHarness(t, 1)
+	for _, state := range []string{"failed", "confirmed"} {
+		job := h.job(t, state, "apply") // confirmed without approved_at is also stale
+		conn, err := h.pool.Acquire(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = conn.Exec(context.Background(), "LISTEN "+RunLogChannel(job.Args.RunID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := runRow(t, h, job.Args.RunID)
+		if err := h.w.Work(context.Background(), job); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		notification, _ := conn.Conn().WaitForNotification(ctx)
+		cancel()
+		conn.Release()
+		var audits int
+		_ = h.pool.QueryRow(context.Background(), "SELECT count(*) FROM audit_events WHERE resource_id=$1", job.Args.RunID).Scan(&audits)
+		if notification != nil || audits != 0 || h.docker.Starts() != 0 || before != runRow(t, h, job.Args.RunID) {
+			t.Fatalf("stale side effect: notification=%v audits=%d starts=%d", notification, audits, h.docker.Starts())
+		}
+	}
+}

@@ -225,6 +225,9 @@ DATABASE_URL=postgres://crucible:<password>@db1:5432,db2:5432/crucible?sslmode=v
 With Compose the bundled `postgres` service still starts and is still required by
 `depends_on`, even when `DATABASE_URL` points elsewhere.
 
+At start the API and worker wait for Postgres, retrying with a growing delay of up to 60 seconds
+and logging a warning each time. After five minutes they exit with an error.
+
 ### Runtime settings (UI-configurable)
 
 The following are managed via **Settings → Runner** and **Settings → Retention** in the UI and stored in the database — no restart required:

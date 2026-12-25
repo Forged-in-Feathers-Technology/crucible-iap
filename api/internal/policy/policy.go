@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/open-policy-agent/opa/v1/rego"
 	"github.com/open-policy-agent/opa/v1/topdown"
@@ -28,11 +29,11 @@ const (
 
 // Result is the output of evaluating a policy against an input.
 type Result struct {
-	Allow          bool     `json:"allow"`
-	Deny           []string `json:"deny,omitempty"`    // denial messages from the policy
-	Warn           []string `json:"warn,omitempty"`    // warnings (non-blocking)
-	Trigger        []string `json:"trigger,omitempty"` // stack IDs to trigger (trigger policies)
-	RequireApproval bool    `json:"require_approval,omitempty"` // approval policies
+	Allow           bool     `json:"allow"`
+	Deny            []string `json:"deny,omitempty"`             // denial messages from the policy
+	Warn            []string `json:"warn,omitempty"`             // warnings (non-blocking)
+	Trigger         []string `json:"trigger,omitempty"`          // stack IDs to trigger (trigger policies)
+	RequireApproval bool     `json:"require_approval,omitempty"` // approval policies
 }
 
 // EvalRecord is one policy's evaluation output, for persisting to run_policy_results.
@@ -45,11 +46,12 @@ type EvalRecord struct {
 
 // Policy is a compiled, ready-to-evaluate Rego policy.
 type Policy struct {
-	ID     string
-	Name   string
-	Type   Type
-	Source string
-	query  rego.PreparedEvalQuery
+	ID        string
+	Name      string
+	Type      Type
+	Source    string
+	query     rego.PreparedEvalQuery
+	updatedAt time.Time
 }
 
 // Engine holds all active compiled policies and evaluates them on demand.
@@ -76,6 +78,52 @@ func (e *Engine) Load(ctx context.Context, id, name string, t Type, source strin
 	e.policies[id] = &Policy{ID: id, Name: name, Type: t, Source: source, query: q}
 	e.mu.Unlock()
 	return nil
+}
+
+// VersionedPolicy is a persisted policy version verified by the current database read.
+type VersionedPolicy struct {
+	ID        string
+	Name      string
+	Type      Type
+	Source    string
+	UpdatedAt time.Time
+}
+
+// EvaluateSnapshot evaluates exactly the versions fetched by this call. Concurrent
+// boot loads, updates or unloads cannot change these immutable policy pointers.
+func (e *Engine) EvaluateSnapshot(ctx context.Context, sources []VersionedPolicy, input map[string]any) (Result, []EvalRecord, error) {
+	snapshot := make([]*Policy, 0, len(sources))
+	for _, source := range sources {
+		p, err := e.prepareVersion(ctx, source)
+		if err != nil {
+			return Result{}, nil, err
+		}
+		snapshot = append(snapshot, p)
+	}
+	return evaluateSnapshot(ctx, snapshot, input)
+}
+
+func (e *Engine) prepareVersion(ctx context.Context, source VersionedPolicy) (*Policy, error) {
+	e.mu.RLock()
+	cached := e.policies[source.ID]
+	e.mu.RUnlock()
+	if cached != nil && cached.updatedAt.Equal(source.UpdatedAt) && cached.Source == source.Source && cached.Name == source.Name && cached.Type == source.Type {
+		return cached, nil
+	}
+	q, err := rego.New(rego.Query(queryForType(source.Type)), rego.Module(source.Name+".rego", source.Source)).PrepareForEval(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("compile policy %s: invalid policy source", source.ID)
+	}
+	p := &Policy{ID: source.ID, Name: source.Name, Type: source.Type, Source: source.Source, query: q, updatedAt: source.UpdatedAt}
+	e.mu.Lock()
+	// A slower old read must not replace a newer compiled cache entry. It still
+	// evaluates its own snapshot; the cache is only a compilation optimization.
+	current := e.policies[source.ID]
+	if current == nil || !current.updatedAt.After(source.UpdatedAt) {
+		e.policies[source.ID] = p
+	}
+	e.mu.Unlock()
+	return p, nil
 }
 
 // EvaluateSource compiles source and evaluates it against input in one shot,
@@ -140,7 +188,7 @@ func (e *Engine) Evaluate(ctx context.Context, t Type, input map[string]any) (Re
 	for _, p := range matching {
 		r, err := p.eval(ctx, input)
 		if err != nil {
-			return Result{}, fmt.Errorf("evaluate policy %s: %w", p.Name, err)
+			return Result{}, fmt.Errorf("evaluate policy %s: %w", p.ID, err)
 		}
 		merged.Deny = append(merged.Deny, r.Deny...)
 		merged.Warn = append(merged.Warn, r.Warn...)
@@ -172,12 +220,16 @@ func (e *Engine) EvaluateByIDs(ctx context.Context, ids []string, input map[stri
 	}
 	e.mu.RUnlock()
 
+	return evaluateSnapshot(ctx, matching, input)
+}
+
+func evaluateSnapshot(ctx context.Context, matching []*Policy, input map[string]any) (Result, []EvalRecord, error) {
 	merged := Result{Allow: true}
 	records := make([]EvalRecord, 0, len(matching))
 	for _, p := range matching {
 		r, err := p.eval(ctx, input)
 		if err != nil {
-			return Result{}, nil, fmt.Errorf("evaluate policy %s: %w", p.Name, err)
+			return Result{}, nil, fmt.Errorf("evaluate policy %s: %w", p.ID, err)
 		}
 		records = append(records, EvalRecord{PolicyID: p.ID, PolicyName: p.Name, PolicyType: p.Type, Result: r})
 		merged.Deny = append(merged.Deny, r.Deny...)

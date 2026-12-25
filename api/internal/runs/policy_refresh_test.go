@@ -10,6 +10,7 @@ import (
 	"github.com/ponack/crucible-iap/internal/policy"
 	"github.com/ponack/crucible-iap/internal/queue"
 	"github.com/ponack/crucible-iap/internal/testutil"
+	"github.com/ponack/crucible-iap/internal/testutil/policyfake"
 )
 
 const freshAllow = `package crucible
@@ -96,5 +97,46 @@ func testFinalizerPolicyRefresh(t *testing.T, mode string, wantError bool) {
 		if results != 1 {
 			t.Errorf("denying policy results=%d want1", results)
 		}
+	}
+}
+
+func TestFinalizer_PolicyEnumerationFailureFailsClosed(t *testing.T) {
+	for _, mode := range []string{"scan", "rows", "query", "load"} {
+		t.Run(mode, func(t *testing.T) {
+			f, pool, org, stack := terminalFinalizer(t)
+			ctx := context.Background()
+			var id string
+			if err := pool.QueryRow(ctx, `INSERT INTO policies(org_id,name,type,body) VALUES($1,'allow','post_plan',$2) RETURNING id`, org, freshAllow).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `INSERT INTO stack_policies(stack_id,policy_id) VALUES($1,$2)`, stack, id); err != nil {
+				t.Fatal(err)
+			}
+			run := testutil.InsertRun(t, pool, stack, "planning", "tracked")
+			fault := policyfake.Queryer{DB: pool, Match: "SELECT DISTINCT p.id", ScanFailure: mode == "scan", RowsFailure: mode == "rows", QueryFailure: mode == "query"}
+			if mode == "load" {
+				fault.Match = "SELECT id, name"
+				fault.QueryFailure = true
+			}
+			f.policyDB = fault
+			err := f.Complete(ctx, slog.Default(), org, queue.RunJobArgs{RunID: run, StackID: stack, RunType: "tracked", AutoApply: true})
+			if err == nil || !strings.Contains(err.Error(), "policy") {
+				t.Fatalf("error=%v", err)
+			}
+			var status string
+			var jobs, audits int
+			if err := pool.QueryRow(ctx, `SELECT status FROM runs WHERE id=$1`, run).Scan(&status); err != nil {
+				t.Fatal(err)
+			}
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM river_job WHERE args->>'run_id'=$1`, run).Scan(&jobs); err != nil {
+				t.Fatal(err)
+			}
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE resource_id=$1 AND action='policy.error'`, run).Scan(&audits); err != nil {
+				t.Fatal(err)
+			}
+			if status != "failed" || jobs != 0 || audits != 1 {
+				t.Fatalf("status=%s jobs=%d audits=%d", status, jobs, audits)
+			}
+		})
 	}
 }

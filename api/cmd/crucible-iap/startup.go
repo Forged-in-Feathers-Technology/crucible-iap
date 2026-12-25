@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ponack/crucible-iap/internal/db"
@@ -18,11 +19,20 @@ func defaultBootDB() bootDB {
 	return bootDB{connect: db.ConnectWithRetry, migrate: db.Migrate}
 }
 
+// api waits for Postgres before migrating, because the migrator itself does not
+// retry. A failed migration is fatal and is not retried.
 func (b bootDB) api(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
-	if err := b.migrate(dsn, false); err != nil {
-		return nil, err
+	pool, err := b.connect(ctx, dsn)
+	if err != nil {
+		return nil, fmt.Errorf("connect to database: %w", err)
 	}
-	return b.connect(ctx, dsn)
+	if err := b.migrate(dsn, false); err != nil {
+		if pool != nil {
+			pool.Close()
+		}
+		return nil, fmt.Errorf("migrate database: %w", err)
+	}
+	return pool, nil
 }
 
 func (b bootDB) worker(ctx context.Context, dsn string) (*pgxpool.Pool, error) {

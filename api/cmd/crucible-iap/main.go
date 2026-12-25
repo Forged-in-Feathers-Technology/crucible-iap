@@ -71,14 +71,9 @@ func runServe() {
 	setupLogger(cfg.Env)
 	slog.Info("database configuration", "source", cfg.DatabaseSource())
 
-	if err := db.Migrate(cfg.DatabaseURL(), false); err != nil {
-		slog.Error("migration failed", "err", err)
-		os.Exit(1)
-	}
-
-	pool, err := db.Connect(context.Background(), cfg.DatabaseURL())
+	pool, err := defaultBootDB().api(context.Background(), cfg.DatabaseURL())
 	if err != nil {
-		slog.Error("failed to connect to database", "err", err)
+		slog.Error("failed to prepare database", "err", err)
 		os.Exit(1)
 	}
 	defer pool.Close()
@@ -139,7 +134,7 @@ func runWorker() {
 	setupLogger(cfg.Env)
 	slog.Info("database configuration", "source", cfg.DatabaseSource())
 
-	pool, err := db.Connect(context.Background(), cfg.DatabaseURL())
+	pool, err := defaultBootDB().worker(context.Background(), cfg.DatabaseURL())
 	if err != nil {
 		slog.Error("failed to connect to database", "err", err)
 		os.Exit(1)

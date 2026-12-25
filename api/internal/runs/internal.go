@@ -19,6 +19,21 @@ import (
 	"github.com/ponack/crucible-iap/internal/storage"
 )
 
+// RunStatus exposes only the current status to the job credential for this run.
+func (h *Handler) RunStatus(c echo.Context) error {
+	id := c.Param("id")
+	tokenRunID, _ := c.Get("runID").(string)
+	if tokenRunID != id {
+		return echo.NewHTTPError(http.StatusForbidden, "token not valid for this run")
+	}
+	status, err := CurrentStatus(c.Request().Context(), h.pool, id)
+	if err != nil {
+		slog.Error("failed to load run status", "run_id", id, "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to load run status")
+	}
+	return c.JSON(http.StatusOK, map[string]string{"status": status})
+}
+
 // ReportStatus lets a runner container update the run's intermediate status.
 // Only transitions to "planning" and "applying" are permitted here; the worker
 // sets all terminal statuses after the container exits.

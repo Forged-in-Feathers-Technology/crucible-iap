@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -21,6 +22,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -257,6 +259,9 @@ func executeRun(ctx context.Context, apiURL, orgID, token string, r *runner.Runn
 
 	// Build runner spec — env from server already includes decrypted secrets.
 	rspec := runner.JobSpec{
+		RunStatus: func(ctx context.Context) (string, error) {
+			return loadRunStatus(ctx, apiURL, spec.RunID, spec.JobToken)
+		},
 		RunID:          spec.RunID,
 		StackID:        spec.StackID,
 		Tool:           spec.Tool,
@@ -280,9 +285,11 @@ func executeRun(ctx context.Context, apiURL, orgID, token string, r *runner.Runn
 	logWriter := io.MultiWriter(&logBuf, os.Stdout)
 
 	stopped, runErr := r.ExecuteConfirmed(ctx, rspec, logWriter)
-	if runErr != nil {
-		fmt.Fprintf(logWriter, "\n[crucible-agent] run failed: %v\n", runErr)
+	if errors.Is(runErr, runner.ErrContainerRunning) {
+		log.Warn("earlier run container still running; leaving its outcome unchanged")
+		return
 	}
+	writeRunOutcome(logWriter, log, runErr)
 
 	bg := context.Background()
 	sendLog(bg, apiURL, orgID, token, spec.RunID, logBuf.Bytes())
@@ -293,12 +300,54 @@ func executeRun(ctx context.Context, apiURL, orgID, token string, r *runner.Runn
 		report.ContainerStopped, report.JobToken = true, spec.JobToken
 	}
 	if runErr != nil {
-		log.Error("run failed", "err", runErr)
 		report.ErrorMsg = runErr.Error()
-	} else {
-		log.Info("run succeeded")
 	}
 	finish(bg, apiURL, orgID, token, spec.RunID, report)
+}
+
+// loadRunStatus uses the agent-reachable URL and the inexpensive per-job token,
+// rather than the pool credential. Old APIs and transient failures keep the run
+// executing; the runner emits one warning per execution for these errors.
+func loadRunStatus(ctx context.Context, apiURL, runID, jobToken string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		apiURL+"/api/v1/internal/runs/"+runID+"/status", nil)
+	if err != nil {
+		return "", errors.New("invalid run status request")
+	}
+	req.Header.Set("Authorization", "Bearer "+jobToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", errors.New("run status request failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("run status request returned HTTP %d", resp.StatusCode)
+	}
+	const maxStatusBody = 4096
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxStatusBody+1))
+	if err != nil || len(body) > maxStatusBody {
+		return "", errors.New("invalid run status response")
+	}
+	var result struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil || strings.TrimSpace(result.Status) == "" {
+		return "", errors.New("invalid run status response")
+	}
+	return result.Status, nil
+}
+
+func writeRunOutcome(out io.Writer, log *slog.Logger, err error) {
+	switch {
+	case errors.Is(err, runner.ErrRunCanceled):
+		fmt.Fprintln(out, "\n[crucible-agent] run canceled")
+		log.Info("run canceled")
+	case err != nil:
+		fmt.Fprintf(out, "\n[crucible-agent] run failed: %v\n", err)
+		log.Error("run failed", "err", err)
+	default:
+		log.Info("run succeeded")
+	}
 }
 
 func mustEnv(key string) string {

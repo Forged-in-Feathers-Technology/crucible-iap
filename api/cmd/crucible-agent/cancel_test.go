@@ -127,6 +127,11 @@ func TestExecuteRun_CancelStopsContainer(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("canceled agent container did not stop within 10s")
 	}
+	assertAgentCanceled(t, a, d)
+}
+
+func assertAgentCanceled(t *testing.T, a *agentAPI, d *dockerfake.Engine) {
+	t.Helper()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.wrongAuth {

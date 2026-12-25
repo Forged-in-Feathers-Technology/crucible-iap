@@ -97,7 +97,7 @@ func (f *Finalizer) completePlanPhase(ctx context.Context, log *slog.Logger, org
 		now := time.Now()
 		changed, err := f.finishExecution(ctx, args.RunID,
 			`UPDATE runs SET status = 'confirmed', approved_by = NULL, approved_at = $1
-			 WHERE id = $2 AND status <> 'canceled'`,
+			 WHERE id = $2 AND status NOT IN ('finished','failed','canceled','discarded')`,
 			now, args.RunID,
 		)
 		if err != nil {
@@ -126,7 +126,7 @@ func (f *Finalizer) completePlanPhase(ctx context.Context, log *slog.Logger, org
 func (f *Finalizer) Fail(ctx context.Context, orgID, runID string, cause error) error {
 	now := time.Now()
 	changed, err := f.finishExecution(ctx, runID,
-		`UPDATE runs SET status = 'failed', finished_at = $1 WHERE id = $2 AND status <> 'canceled'`, now, runID)
+		`UPDATE runs SET status = 'failed', finished_at = $1 WHERE id = $2 AND status NOT IN ('finished','failed','canceled','discarded')`, now, runID)
 	if err != nil {
 		slog.Warn("finalizer: mark run failed", "run_id", runID, "err", err)
 	}
@@ -173,7 +173,7 @@ func (f *Finalizer) finishExecution(ctx context.Context, runID, query string, ar
 
 func (f *Finalizer) finishStatus(ctx context.Context, orgID, runID, status string, at time.Time) (bool, error) {
 	changed, err := f.finishExecution(ctx, runID,
-		`UPDATE runs SET status = $1, finished_at = $2 WHERE id = $3 AND status <> 'canceled'`, status, at, runID)
+		`UPDATE runs SET status = $1, finished_at = $2 WHERE id = $3 AND status NOT IN ('finished','failed','canceled','discarded')`, status, at, runID)
 	if err != nil || !changed {
 		return false, err
 	}
@@ -263,22 +263,19 @@ func (f *Finalizer) maybeRetryDepRun(ctx context.Context, orgID, runID string) {
 }
 
 // SetStatus updates run status, setting started_at on the first transition.
-func (f *Finalizer) SetStatus(ctx context.Context, orgID, runID, status string, finishedAt *time.Time) error {
-	var err error
-	if finishedAt != nil {
-		_, err = f.pool.Exec(ctx, `UPDATE runs SET status = $1, finished_at = $2 WHERE id = $3`, status, finishedAt, runID)
-	} else {
-		_, err = f.pool.Exec(ctx, `
-			UPDATE runs SET status = $1,
-			       started_at = CASE WHEN started_at IS NULL THEN now() ELSE started_at END
-			WHERE id = $2
-		`, status, runID)
-	}
+func (f *Finalizer) SetStatus(ctx context.Context, orgID, runID, status string) (bool, error) {
+	tag, err := f.pool.Exec(ctx, `
+  UPDATE runs SET status = $1, started_at = COALESCE(started_at, now())
+  WHERE id = $2 AND status NOT IN ('finished','failed','canceled','discarded')
+ `, status, runID)
 	if err != nil {
-		return err
+		return false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
 	}
 	f.auditStatus(ctx, orgID, runID, status)
-	return nil
+	return true, nil
 }
 
 func (f *Finalizer) auditStatus(ctx context.Context, orgID, runID, status string) {

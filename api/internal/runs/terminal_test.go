@@ -129,7 +129,7 @@ func testTerminalWriter(t *testing.T, f *Finalizer, pool *pgxpool.Pool, org, sta
 			t.Fatal(err)
 		}
 	case "preparing", "planning", "applying":
-		_ = f.SetStatus(ctx, org, id, writer, nil)
+		_, _ = f.SetStatus(ctx, org, id, writer)
 	default:
 		kind := writer
 		if kind == "auto" {

@@ -376,15 +376,7 @@ func (w *RunWorker) preflight(ctx context.Context, orgID string, args queue.RunJ
 
 // transitionToExecution can only advance a claimed run that was not canceled.
 func (w *RunWorker) transitionToExecution(ctx context.Context, orgID, runID, status string) (bool, error) {
-	tag, err := w.pool.Exec(ctx, `UPDATE runs SET status=$1 WHERE id=$2 AND status='preparing'`, status, runID)
-	if err != nil {
-		return false, err
-	}
-	if tag.RowsAffected() == 0 {
-		return false, nil
-	}
-	w.auditStatus(ctx, orgID, runID, status)
-	return true, nil
+	return w.setStatus(ctx, orgID, runID, status)
 }
 
 // loadRunEnv gathers all env vars for a run job, logging warnings for non-fatal
@@ -507,8 +499,8 @@ func (w *RunWorker) completeRun(ctx context.Context, log *slog.Logger, orgID str
 	return w.finalizer.Complete(ctx, log, orgID, args)
 }
 
-func (w *RunWorker) setStatus(ctx context.Context, orgID, runID, status string, finishedAt *time.Time) error {
-	return w.finalizer.SetStatus(ctx, orgID, runID, status, finishedAt)
+func (w *RunWorker) setStatus(ctx context.Context, orgID, runID, status string) (bool, error) {
+	return w.finalizer.SetStatus(ctx, orgID, runID, status)
 }
 
 func (w *RunWorker) failRun(ctx context.Context, orgID, runID string, cause error) error {

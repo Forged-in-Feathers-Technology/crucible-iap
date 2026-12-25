@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"regexp"
@@ -529,46 +530,25 @@ func (h *Handler) Approve(c echo.Context) error {
 	}
 	chain, chainErr := loadStackChain(ctx, h.pool, stackID)
 	if chainErr != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, chainErr.Error())
+		slog.Error("load approval chain", "err", chainErr)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to load approval chain")
 	}
 	if len(chain) > 0 {
 		return h.approveWithChain(c, id, userID, chain)
 	}
 
 	var r Run
-	var autoApply bool
 	err := h.pool.QueryRow(ctx, `
-		UPDATE runs SET status = 'unconfirmed', approved_by = $2, approved_at = now()
-		WHERE id = $1 AND status = 'pending_approval'
-		RETURNING id, stack_id, type, status, var_overrides,
-		          (SELECT auto_apply FROM stacks WHERE id = stack_id)
-	`, id, userID).Scan(&r.ID, &r.StackID, &r.Type, &r.Status, &r.VarOverrides, &autoApply)
+  UPDATE runs r SET status = CASE WHEN s.auto_apply AND r.type <> 'destroy' THEN 'confirmed' ELSE 'unconfirmed' END::run_status,
+      approved_by = $2, approved_at = now()
+  FROM stacks s WHERE r.id = $1 AND r.stack_id = s.id AND r.status = 'pending_approval'
+  RETURNING r.id, r.stack_id, r.type, r.status, r.var_overrides
+ `, id, userID).Scan(&r.ID, &r.StackID, &r.Type, &r.Status, &r.VarOverrides)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusConflict, "run cannot be approved in its current state")
 	}
-
-	// If auto-apply and not a destroy run, skip unconfirmed and directly apply.
-	if autoApply && r.Type != "destroy" {
-		if _, err := h.pool.Exec(c.Request().Context(), `
-			UPDATE runs SET status = 'confirmed' WHERE id = $1
-		`, id); err == nil {
-			var workerPoolID *string
-			var tool, toolVersion, runnerImage, repoURL, repoBranch, projectRoot string
-			_ = h.pool.QueryRow(c.Request().Context(), `
-				SELECT tool, COALESCE(tool_version,''), COALESCE(runner_image,''), repo_url, repo_branch, project_root, worker_pool_id
-				FROM stacks WHERE id = $1
-			`, r.StackID).Scan(&tool, &toolVersion, &runnerImage, &repoURL, &repoBranch, &projectRoot, &workerPoolID)
-
-			if workerPoolID == nil {
-				_, _ = h.queue.EnqueueRun(c.Request().Context(), queue.RunJobArgs{
-					RunID: r.ID, StackID: r.StackID,
-					Tool: tool, ToolVersion: toolVersion, RunnerImage: runnerImage,
-					RepoURL: repoURL, RepoBranch: repoBranch, ProjectRoot: projectRoot,
-					RunType: "apply", APIURL: h.runnerAPIURL(c),
-					VarOverrides: r.VarOverrides,
-				})
-			}
-		}
+	if r.Status == "confirmed" {
+		h.enqueueApprovedApply(c, r)
 	}
 
 	audit.Record(c.Request().Context(), h.pool, audit.Event{
@@ -581,6 +561,7 @@ func (h *Handler) Approve(c echo.Context) error {
 // stack's configured approval chain. When every step has at least one approval,
 // the run advances to `unconfirmed`. Otherwise it stays in `pending_approval`
 // and the next step's approvers are notified.
+
 func (h *Handler) approveWithChain(c echo.Context, runID, userID string, chain []ChainStep) error {
 	ctx := c.Request().Context()
 
@@ -619,12 +600,18 @@ func (h *Handler) approveWithChain(c echo.Context, runID, userID string, chain [
 	// Final step approved — transition to unconfirmed. The full chain is
 	// considered the approval; `approved_by` records the user who satisfied
 	// the last step, matching the single-approval semantics.
-	if _, err := h.pool.Exec(ctx, `
-		UPDATE runs SET status = 'unconfirmed', approved_by = $2, approved_at = now()
-		WHERE id = $1 AND status = 'pending_approval'
-	`, runID, userID); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	tag, err := h.pool.Exec(ctx, `
+  UPDATE runs SET status = 'unconfirmed', approved_by = $2, approved_at = now()
+  WHERE id = $1 AND status = 'pending_approval'
+ `, runID, userID)
+	if err != nil {
+		slog.Error("approve chain transition", "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to approve run")
 	}
+	if tag.RowsAffected() == 0 {
+		return echo.NewHTTPError(http.StatusConflict, "run cannot be approved in its current state")
+	}
+
 	audit.Record(ctx, h.pool, audit.Event{
 		ActorID: userID, Action: "run.approved",
 		ResourceID: runID, ResourceType: "run",
@@ -634,6 +621,7 @@ func (h *Handler) approveWithChain(c echo.Context, runID, userID string, chain [
 
 // ChainStatus returns the per-step approval chain progress for a run.
 // Returns an empty array when the stack has no chain configured.
+
 func (h *Handler) ChainStatus(c echo.Context) error {
 	id := c.Param("id")
 	orgID := c.Get("orgID").(string)
@@ -1424,4 +1412,28 @@ func (h *Handler) ChatOpsAction(c echo.Context) error {
 
 	runPageURL := h.cfg.BaseURL + "/runs/" + id
 	return c.Redirect(http.StatusFound, runPageURL)
+}
+
+// enqueueApprovedApply routes a confirmed run to the built-in worker when appropriate.
+func (h *Handler) enqueueApprovedApply(c echo.Context, r Run) {
+	var workerPoolID *string
+	var tool, toolVersion, runnerImage, repoURL, repoBranch, projectRoot string
+	err := h.pool.QueryRow(c.Request().Context(), `
+  SELECT tool, COALESCE(tool_version,''), COALESCE(runner_image,''), repo_url, repo_branch, project_root, worker_pool_id
+  FROM stacks WHERE id=$1
+ `, r.StackID).Scan(&tool, &toolVersion, &runnerImage, &repoURL, &repoBranch, &projectRoot, &workerPoolID)
+	if err != nil {
+		slog.Error("load approved run stack", "run_id", r.ID, "err", err)
+		return
+	}
+	if workerPoolID != nil {
+		return
+	}
+	_, err = h.queue.EnqueueRun(c.Request().Context(), queue.RunJobArgs{
+		RunID: r.ID, StackID: r.StackID, Tool: tool, ToolVersion: toolVersion, RunnerImage: runnerImage,
+		RepoURL: repoURL, RepoBranch: repoBranch, ProjectRoot: projectRoot, RunType: "apply", APIURL: h.runnerAPIURL(c), VarOverrides: r.VarOverrides,
+	})
+	if err != nil {
+		slog.Error("enqueue approved apply", "run_id", r.ID, "err", err)
+	}
 }

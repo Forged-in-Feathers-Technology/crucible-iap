@@ -255,3 +255,16 @@ func TestRunWorker_StaleHasNoSideEffects(t *testing.T) {
 		}
 	}
 }
+
+func TestRunWorker_TimeoutExceedsLongestRun(t *testing.T) {
+	for _, minutes := range []int{0, 600} {
+		w := &RunWorker{cfg: &config.Config{RunnerJobTimeoutMinutes: minutes}}
+		maxMins := max(480, minutes)
+		if got := w.Timeout(nil); got < time.Duration(maxMins+60)*time.Minute {
+			t.Errorf("configured=%d timeout=%s want >=%dm", minutes, got, maxMins+60)
+		}
+	}
+	if got := (&RunWorker{}).Timeout(nil); got < 540*time.Minute {
+		t.Errorf("nil config timeout=%s want >=540m", got)
+	}
+}

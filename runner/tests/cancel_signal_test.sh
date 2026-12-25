@@ -51,7 +51,10 @@ expect_status errexit 1
 ! grep -q third "$work/steps"
 for mode in signal conditional; do
     rm -f "$work/ready" "$work/signals" "$work/later"
+    # Emulate an independently launched PID 1, without Bash async SIGINT-ignore inheritance.
+    set -m
     "$work/job.sh" "$work" "$mode" & pid=$!
+    set +m
     ready=false
     for _ in {1..100}; do
         if [[ -f "$work/ready" ]]; then ready=true; break; fi

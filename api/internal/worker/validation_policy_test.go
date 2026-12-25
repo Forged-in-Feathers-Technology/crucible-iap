@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package worker
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/ponack/crucible-iap/internal/policy"
+	"github.com/ponack/crucible-iap/internal/queue"
+	"github.com/ponack/crucible-iap/internal/testutil"
+	"github.com/riverqueue/river"
+)
+
+const validationAllow = `package crucible
+validation := {"deny":[],"warn":[]}`
+const validationDeny = `package crucible
+validation := {"deny":["new deny"],"warn":[]}`
+
+func validationPolicyFixture(t *testing.T, body string) (*ValidationWorker, *pgxpool.Pool, string, string, string) {
+	t.Helper()
+	pool := testutil.Pool(t)
+	org := testutil.InsertOrg(t, pool)
+	stack := testutil.InsertStack(t, pool, org)
+	w := &ValidationWorker{pool: pool, engine: policy.NewEngine(), reader: fakeStateReader{data: []byte(`{"resources":[]}`)}}
+	var id string
+	if err := pool.QueryRow(context.Background(), `INSERT INTO policies(org_id,name,type,body) VALUES($1,'validation','validation',$2) RETURNING id`, org, body).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(context.Background(), `INSERT INTO stack_policies(stack_id,policy_id) VALUES($1,$2)`, stack, id); err != nil {
+		t.Fatal(err)
+	}
+	return w, pool, org, stack, id
+}
+func TestValidationWorker_NewPolicyAfterEngineStart(t *testing.T) {
+	w, pool, _, stack, _ := validationPolicyFixture(t, validationDeny)
+	err := w.Work(context.Background(), &river.Job[queue.ValidationArgs]{Args: queue.ValidationArgs{StackID: stack}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	if err := pool.QueryRow(context.Background(), `SELECT validation_status FROM stacks WHERE id=$1`, stack).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "fail" {
+		t.Fatalf("status=%s want fail", status)
+	}
+}
+func TestValidationWorker_PolicyLoadFailure(t *testing.T) {
+	for _, mode := range []string{"inactive", "compile"} {
+		t.Run(mode, func(t *testing.T) {
+			w, pool, _, stack, id := validationPolicyFixture(t, validationAllow)
+			if err := w.engine.Load(context.Background(), id, "validation", policy.TypeValidation, validationAllow); err != nil {
+				t.Fatal(err)
+			}
+			sql := `UPDATE policies SET is_active=false WHERE id=$1`
+			if mode == "compile" {
+				sql = `UPDATE policies SET body='invalid',updated_at=now()+interval '1 second' WHERE id=$1`
+			}
+			if _, err := pool.Exec(context.Background(), sql, id); err != nil {
+				t.Fatal(err)
+			}
+			err := w.Work(context.Background(), &river.Job[queue.ValidationArgs]{Args: queue.ValidationArgs{StackID: stack}})
+			if err == nil || !strings.Contains(err.Error(), id) {
+				t.Errorf("error=%v missingID=%s", err, id)
+			}
+			var audits int
+			if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_events WHERE resource_id=$1 AND action='policy.error' AND context::text LIKE '%'||$2||'%'`, stack, id).Scan(&audits); err != nil {
+				t.Fatal(err)
+			}
+			if audits != 1 {
+				t.Errorf("policy.error audits=%d want1", audits)
+			}
+			var status string
+			if err := pool.QueryRow(context.Background(), `SELECT validation_status FROM stacks WHERE id=$1`, stack).Scan(&status); err != nil {
+				t.Fatal(err)
+			}
+			if status == "pass" {
+				t.Error("policy load failure marked validation pass")
+			}
+		})
+	}
+}

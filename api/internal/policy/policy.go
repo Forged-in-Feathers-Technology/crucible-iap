@@ -206,17 +206,20 @@ func (e *Engine) Evaluate(ctx context.Context, t Type, input map[string]any) (Re
 // EvaluateByIDs evaluates only the policies whose IDs are in the given set,
 // returning both a merged result and per-policy records for persisting.
 func (e *Engine) EvaluateByIDs(ctx context.Context, ids []string, input map[string]any) (Result, []EvalRecord, error) {
-	idSet := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		idSet[id] = true
-	}
-
 	e.mu.RLock()
-	var matching []*Policy
-	for _, p := range e.policies {
-		if idSet[p.ID] {
-			matching = append(matching, p)
+	matching := make([]*Policy, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if seen[id] {
+			continue
 		}
+		seen[id] = true
+		p, ok := e.policies[id]
+		if !ok {
+			e.mu.RUnlock()
+			return Result{}, nil, fmt.Errorf("policy %s not loaded", id)
+		}
+		matching = append(matching, p)
 	}
 	e.mu.RUnlock()
 

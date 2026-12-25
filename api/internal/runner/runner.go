@@ -74,7 +74,7 @@ type JobSpec struct {
 }
 
 type Runner struct {
-	docker *client.Client
+	docker DockerAPI
 	cfg    *config.Config
 
 	// Image refresh state (image.go). The maps are created lazily under imgMu.
@@ -91,7 +91,7 @@ func New(cfg *config.Config) (*Runner, error) {
 	if err != nil {
 		return nil, fmt.Errorf("connect to docker: %w", err)
 	}
-	r := &Runner{docker: docker, cfg: cfg, images: docker, now: time.Now}
+	r := NewWithDocker(docker, cfg)
 	r.validateNetwork(context.Background())
 	// Refresh the default runner image in the background so an upgrade
 	// (docker compose pull && up -d restarts this process) picks up the new

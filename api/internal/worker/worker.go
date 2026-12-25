@@ -113,13 +113,17 @@ func RunLogChannel(runID string) string {
 
 // ── Run worker ────────────────────────────────────────────────────────────────
 
+type logStore interface {
+	PutLog(context.Context, string, []byte) error
+}
+
 // RunWorker processes a single infrastructure run job.
 type RunWorker struct {
 	river.WorkerDefaults[queue.RunJobArgs]
 	pool         *pgxpool.Pool
 	cfg          *config.Config
 	runner       *runner.Runner
-	storage      *storage.Client
+	storage      logStore
 	vault        *vault.Vault
 	notifier     *notify.Notifier
 	queue        *queue.Client

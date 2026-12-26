@@ -11,22 +11,31 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
-	"golang.org/x/time/rate"
 	"github.com/ponack/crucible-iap/internal/admin"
+	"github.com/ponack/crucible-iap/internal/agent"
+	"github.com/ponack/crucible-iap/internal/analytics"
 	"github.com/ponack/crucible-iap/internal/audit"
 	"github.com/ponack/crucible-iap/internal/auth"
+	"github.com/ponack/crucible-iap/internal/blueprints"
+	"github.com/ponack/crucible-iap/internal/byok"
 	"github.com/ponack/crucible-iap/internal/compliance"
 	"github.com/ponack/crucible-iap/internal/config"
 	"github.com/ponack/crucible-iap/internal/deps"
 	"github.com/ponack/crucible-iap/internal/envvars"
+	"github.com/ponack/crucible-iap/internal/export"
+	"github.com/ponack/crucible-iap/internal/githubapp"
 	"github.com/ponack/crucible-iap/internal/integrations"
 	"github.com/ponack/crucible-iap/internal/metrics"
 	cruciblemw "github.com/ponack/crucible-iap/internal/middleware"
 	"github.com/ponack/crucible-iap/internal/notify"
+	"github.com/ponack/crucible-iap/internal/oidcprovider"
 	"github.com/ponack/crucible-iap/internal/orgs"
 	"github.com/ponack/crucible-iap/internal/outgoing"
 	"github.com/ponack/crucible-iap/internal/policies"
 	"github.com/ponack/crucible-iap/internal/policy"
+	"github.com/ponack/crucible-iap/internal/policygit"
+	"github.com/ponack/crucible-iap/internal/projects"
+	"github.com/ponack/crucible-iap/internal/providers"
 	"github.com/ponack/crucible-iap/internal/pulumistate"
 	"github.com/ponack/crucible-iap/internal/queue"
 	"github.com/ponack/crucible-iap/internal/quotas"
@@ -34,29 +43,20 @@ import (
 	"github.com/ponack/crucible-iap/internal/runs"
 	"github.com/ponack/crucible-iap/internal/serviceaccounts"
 	"github.com/ponack/crucible-iap/internal/settings"
+	"github.com/ponack/crucible-iap/internal/siem"
 	"github.com/ponack/crucible-iap/internal/stackmembers"
 	"github.com/ponack/crucible-iap/internal/stacks"
 	"github.com/ponack/crucible-iap/internal/state"
 	"github.com/ponack/crucible-iap/internal/storage"
-	"github.com/ponack/crucible-iap/internal/blueprints"
-	"github.com/ponack/crucible-iap/internal/byok"
-	"github.com/ponack/crucible-iap/internal/export"
-	"github.com/ponack/crucible-iap/internal/githubapp"
-	"github.com/ponack/crucible-iap/internal/policygit"
-	"github.com/ponack/crucible-iap/internal/projects"
-	"github.com/ponack/crucible-iap/internal/providers"
-	"github.com/ponack/crucible-iap/internal/templates"
-	"github.com/ponack/crucible-iap/internal/oidcprovider"
-	"github.com/ponack/crucible-iap/internal/updater"
-	"github.com/ponack/crucible-iap/internal/agent"
 	"github.com/ponack/crucible-iap/internal/tags"
+	"github.com/ponack/crucible-iap/internal/templates"
+	"github.com/ponack/crucible-iap/internal/updater"
+	"github.com/ponack/crucible-iap/internal/validation"
 	"github.com/ponack/crucible-iap/internal/varsets"
 	"github.com/ponack/crucible-iap/internal/vault"
 	"github.com/ponack/crucible-iap/internal/webhooks"
 	"github.com/ponack/crucible-iap/internal/workerpools"
-	"github.com/ponack/crucible-iap/internal/analytics"
-	"github.com/ponack/crucible-iap/internal/siem"
-	"github.com/ponack/crucible-iap/internal/validation"
+	"golang.org/x/time/rate"
 )
 
 type Server struct {
@@ -400,7 +400,6 @@ func (s *Server) registerStackRoutes(
 	api.PUT("/stacks/:stackID/env", envVarHandler.Upsert, member)
 	api.DELETE("/stacks/:stackID/env/:name", envVarHandler.Delete, member)
 
-
 	api.POST("/stacks/:id/webhook/rotate", webhookHandler.RotateSecret, member)
 	api.GET("/stacks/:id/webhook-deliveries", webhookHandler.ListDeliveries)
 	api.GET("/stacks/:id/webhook-deliveries/:deliveryID/payload", webhookHandler.GetDeliveryPayload)
@@ -639,6 +638,7 @@ func (s *Server) registerAgentRoutes(
 
 	internal := e.Group("/api/v1/internal")
 	internal.Use(auth.RunnerAuthMiddleware(s.cfg.SecretKey))
+	internal.GET("/runs/:id/status", runHandler.RunStatus)
 	internal.POST("/runs/:id/status", runHandler.ReportStatus)
 	internal.POST("/runs/:id/plan", runHandler.UploadPlan)
 	internal.POST("/runs/:id/plan-json", runHandler.UploadPlanJSON)

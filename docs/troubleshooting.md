@@ -45,6 +45,7 @@ The run was triggered but the worker hasn't picked it up.
 3. **Concurrent run cap reached:** `RUNNER_MAX_CONCURRENT` defaults to `5`. If 5 runs are already in `preparing` or `planning`, new runs wait. Bump the cap or wait.
 4. **Stack is assigned to a worker pool with no agents:** If you set the stack to use a worker pool, the queue advances only when an agent claims it. Check Settings → Worker Pools.
 5. **Stack is locked:** Locked stacks queue runs but don't execute them. Unlock the stack.
+6. **Worker stopped during a run:** A run executes at most once and does not start again by itself. Cancel the run, then check the worker host for a container named `crucible-run-<first-eight-characters-of-run-ID>-<run-type>`. Confirm any remaining container has stopped before starting a new run.
 
 ---
 
@@ -52,12 +53,14 @@ The run was triggered but the worker hasn't picked it up.
 
 Terraform uses a per-state lock to prevent two apply operations from running simultaneously. The lock is released when the run finishes; if the runner is killed mid-apply (timeout, crash, manual `docker kill`), the lock can stay held.
 
+A canceled run normally releases its lock during the 30-second graceful stop. An older runner image, or a tool that needs longer than 30 seconds to stop, can leave the lock held after force cleanup. Pull the current runner image and verify the container has stopped before unlocking.
+
 **To release:**
 
 1. Stack detail → **State** tab → **Force unlock** (admin only).
 2. Verify no other run is actually applying — force-unlocking a real concurrent run will corrupt state.
 
-If you're not sure whether a run is still active, check the runs list. If the most recent run is in a terminal state (`finished`, `failed`, `discarded`) but the lock persists, force-unlock is safe.
+If you're not sure whether a run is still active, check the runs list. If the most recent run is in a terminal state (`finished`, `failed`, `canceled`, `discarded`) but the lock persists, confirm no container is still applying before force-unlocking.
 
 ---
 

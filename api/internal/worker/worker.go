@@ -7,6 +7,7 @@ package worker
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/ponack/crucible-iap/internal/audit"
 	"github.com/ponack/crucible-iap/internal/config"
 	"github.com/ponack/crucible-iap/internal/envvars"
 	"github.com/ponack/crucible-iap/internal/githubapp"
@@ -113,13 +115,17 @@ func RunLogChannel(runID string) string {
 
 // ── Run worker ────────────────────────────────────────────────────────────────
 
+type logStore interface {
+	PutLog(context.Context, string, []byte) error
+}
+
 // RunWorker processes a single infrastructure run job.
 type RunWorker struct {
 	river.WorkerDefaults[queue.RunJobArgs]
 	pool         *pgxpool.Pool
 	cfg          *config.Config
 	runner       *runner.Runner
-	storage      *storage.Client
+	storage      logStore
 	vault        *vault.Vault
 	notifier     *notify.Notifier
 	queue        *queue.Client
@@ -128,59 +134,58 @@ type RunWorker struct {
 	finalizer    *runs.Finalizer
 }
 
-// Timeout returns -1 so River does not impose its own job-level timeout.
-// The runner manages the real timeout internally via streamAndWait.
-// River's default (1 minute) would cancel long-running infrastructure jobs.
-func (w *RunWorker) Timeout(*river.Job[queue.RunJobArgs]) time.Duration { return -1 }
+// Timeout keeps River rescue beyond the longest permitted run and a completion
+// margin. A negative timeout disables execution deadlines but leaves River's
+// one-hour rescue horizon in force. The runner enforces the real job timeout.
+func (w *RunWorker) Timeout(*river.Job[queue.RunJobArgs]) time.Duration {
+	minutes := settings.MaxJobTimeoutMinutes
+	if w.cfg != nil {
+		minutes = max(minutes, w.cfg.RunnerJobTimeoutMinutes)
+	}
+	return time.Duration(minutes+60) * time.Minute
+}
 
 func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) error {
 	args := job.Args
-	log := slog.With("run_id", args.RunID, "stack_id", args.StackID)
-
-	log.Info("starting run job")
-
-	// Signal live SSE subscribers when the job exits so the browser receives
-	// [DONE] and can refresh the final run status — regardless of outcome.
-	channel := RunLogChannel(args.RunID)
-	defer func() {
-		_, _ = w.pool.Exec(context.Background(), "SELECT pg_notify($1, $2)", channel, "[DONE]")
-	}()
-
-	// Load orgID once — needed for audit events throughout the job lifecycle.
-	var orgID string
-	var isLocked bool
-	var lockReason *string
-	if err := w.pool.QueryRow(ctx, `SELECT org_id, is_locked, lock_reason FROM stacks WHERE id = $1`, args.StackID).Scan(&orgID, &isLocked, &lockReason); err != nil {
-		return w.failRun(ctx, "", args.RunID, fmt.Errorf("load stack: %w", err))
-	}
-
-	if isLocked {
-		msg := "stack is locked"
-		if lockReason != nil && *lockReason != "" {
-			msg += ": " + *lockReason
-		}
-		return w.failRun(ctx, orgID, args.RunID, fmt.Errorf("%s", msg))
-	}
-
-	var maxConcurrent *int
-	var activeRuns int
-	_ = w.pool.QueryRow(ctx, `
-		SELECT max_concurrent_runs,
-		       (SELECT COUNT(*) FROM runs
-		        WHERE stack_id = $1 AND id != $2
-		        AND status NOT IN ('finished','failed','canceled','discarded'))
-		FROM stacks WHERE id = $1
-	`, args.StackID, args.RunID).Scan(&maxConcurrent, &activeRuns)
-	if maxConcurrent != nil && activeRuns >= *maxConcurrent {
-		return w.failRun(ctx, orgID, args.RunID, fmt.Errorf("stack concurrency cap (%d) reached", *maxConcurrent))
-	}
-
-	runType, err := w.prepareExecution(ctx, orgID, args)
-	if err != nil || runType == "" {
+	orgID, runType, err := w.claim(ctx, args)
+	if err != nil {
 		return err
 	}
+	if runType == "" {
+		slog.Info("stale run job ignored", "run_id", args.RunID)
+		return nil
+	}
+	w.auditStatus(ctx, orgID, args.RunID, "preparing")
+	defer func() {
+		if !errors.Is(err, runner.ErrContainerRunning) {
+			_, _ = w.pool.Exec(context.Background(), "SELECT pg_notify($1, $2)", RunLogChannel(args.RunID), "[DONE]")
+		}
+	}()
+	if err = w.workClaimed(ctx, orgID, runType, args); err != nil {
+		return river.JobCancel(err)
+	}
+	return nil
+}
 
-	// prepareExecution has moved the run into planning/applying. Publish a
+func (w *RunWorker) workClaimed(ctx context.Context, orgID, runType string, args queue.RunJobArgs) error {
+	log := slog.With("run_id", args.RunID, "stack_id", args.StackID)
+	if err := w.preflight(ctx, orgID, args); err != nil {
+		return err
+	}
+	if runType != "apply-destroy" {
+		next := "planning"
+		if args.Tool == "pulumi" && runType == "apply" {
+			next = "applying"
+		}
+		changed, err := w.transitionToExecution(ctx, orgID, args.RunID, next)
+		if err != nil {
+			return w.failRun(ctx, orgID, args.RunID, err)
+		}
+		if !changed {
+			return nil
+		}
+	}
+	// The claim has moved the run into planning/applying. Publish a
 	// pending commit status for proposed runs before the runner starts.
 	go w.notifier.RunStarted(context.Background(), args.RunID)
 
@@ -200,6 +205,7 @@ func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) 
 		return w.refuse(ctx, log, orgID, args.RunID, err)
 	}
 	spec := runner.JobSpec{
+		RunStatus:      func(ctx context.Context) (string, error) { return runs.CurrentStatus(ctx, w.pool, args.RunID) },
 		RunID:          args.RunID,
 		StackID:        args.StackID,
 		Tool:           args.Tool,
@@ -225,10 +231,20 @@ func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) 
 	}
 
 	runErr := w.execute(ctx, log, spec, logWriter)
+	if errors.Is(runErr, runner.ErrContainerRunning) {
+		log.Warn("earlier attempt container is still running; leaving it alone", "err", runErr)
+		return runErr
+	}
 
+	return w.finishRunnerResult(log, orgID, args, runErr, logWriter, &logBuf)
+}
+
+func (w *RunWorker) finishRunnerResult(log *slog.Logger, orgID string, args queue.RunJobArgs, runErr error, logWriter io.Writer, logBuf *bytes.Buffer) error {
 	// If the runner itself failed (not the IaC tool), append the Go-level error
 	// so operators can see it in the run log rather than hunting server logs.
-	if runErr != nil {
+	if errors.Is(runErr, runner.ErrRunCanceled) {
+		fmt.Fprintln(logWriter, "\n[crucible] run canceled")
+	} else if runErr != nil {
 		fmt.Fprintf(logWriter, "\n[crucible] run failed: %v\n", runErr)
 	}
 
@@ -242,11 +258,20 @@ func (w *RunWorker) Work(ctx context.Context, job *river.Job[queue.RunJobArgs]) 
 	}
 
 	if runErr != nil {
-		go w.notifier.RunFinished(bg, args.RunID, false)
+		if !errors.Is(runErr, runner.ErrRunCanceled) {
+			go w.notifier.RunFinished(bg, args.RunID, false)
+		}
 		return w.failRun(bg, orgID, args.RunID, runErr)
 	}
 
-	return w.completeRun(bg, log, orgID, args)
+	if err := w.completeRun(bg, log, orgID, args); err != nil {
+		fmt.Fprintf(logWriter, "\n[crucible] completion failed: %v\n", err)
+		if storeErr := w.storage.PutLog(bg, args.RunID, logBuf.Bytes()); storeErr != nil {
+			log.Warn("failed to persist completion error", "err", storeErr)
+		}
+		return w.failRun(bg, orgID, args.RunID, err)
+	}
+	return nil
 }
 
 // execute runs the job container and releases an external apply's reservation
@@ -317,41 +342,63 @@ func (w *RunWorker) finishDispatch(log *slog.Logger, runID string) {
 	}
 }
 
-// prepareExecution returns the runner phase, or an empty phase for a stale job.
-func (w *RunWorker) prepareExecution(ctx context.Context, orgID string, args queue.RunJobArgs) (string, error) {
-	runType := args.RunType
-	if args.Tool == "pulumi" && runType == "apply" {
-		// Queue entries carry the phase rather than the original intent.
-		var originalType string
-		if err := w.pool.QueryRow(ctx, "SELECT type FROM runs WHERE id = $1 AND stack_id = $2",
-			args.RunID, args.StackID).Scan(&originalType); err != nil {
-			return "", w.failRun(ctx, orgID, args.RunID, fmt.Errorf("load Pulumi run intent: %w", err))
+// claim atomically consumes permission for this run phase, before any side effects.
+func (w *RunWorker) claim(ctx context.Context, args queue.RunJobArgs) (string, string, error) {
+	var orgID, original string
+	err := w.pool.QueryRow(ctx, `
+  UPDATE runs r SET status = 'preparing', started_at = COALESCE(r.started_at, now())
+  FROM stacks s WHERE r.id = $1 AND r.stack_id = $2 AND s.id = r.stack_id
+  AND (($3 = 'apply' AND r.status = 'confirmed' AND r.approved_at IS NOT NULL)
+       OR ($3 <> 'apply' AND r.status = 'queued'))
+  RETURNING s.org_id, r.type
+ `, args.RunID, args.StackID, args.RunType).Scan(&orgID, &original)
+	if err == pgx.ErrNoRows {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	return orgID, runner.ExecutionRunType(args.Tool, args.RunType, original), nil
+}
+
+func (w *RunWorker) preflight(ctx context.Context, orgID string, args queue.RunJobArgs) error {
+	// Load orgID once — needed for audit events throughout the job lifecycle.
+	var isLocked bool
+	var lockReason *string
+	if err := w.pool.QueryRow(ctx, `SELECT is_locked, lock_reason FROM stacks WHERE id = $1`, args.StackID).Scan(&isLocked, &lockReason); err != nil {
+		return w.failRun(ctx, "", args.RunID, fmt.Errorf("load stack: %w", err))
+	}
+
+	if isLocked {
+		msg := "stack is locked"
+		if lockReason != nil && *lockReason != "" {
+			msg += ": " + *lockReason
 		}
-		runType = runner.ExecutionRunType(args.Tool, runType, originalType)
+		return w.failRun(ctx, orgID, args.RunID, fmt.Errorf("%s", msg))
 	}
-	if runType == "apply-destroy" {
-		// A canceled or already claimed job must not reopen on retry.
-		tag, err := w.pool.Exec(ctx, `
-			UPDATE runs SET status = 'preparing', started_at = COALESCE(started_at, now())
-			WHERE id = $1 AND status = 'confirmed' AND approved_at IS NOT NULL
-		`, args.RunID)
-		if err != nil {
-			return "", fmt.Errorf("claim confirmed Pulumi destroy: %w", err)
-		}
-		if tag.RowsAffected() == 0 {
-			return "", nil
-		}
-		return runType, nil
+
+	var maxConcurrent *int
+	var activeRuns int
+	err := w.pool.QueryRow(ctx, `
+		SELECT max_concurrent_runs,
+		       (SELECT COUNT(*) FROM runs
+		        WHERE stack_id = $1 AND id != $2
+		        AND status NOT IN ('finished','failed','canceled','discarded'))
+		FROM stacks WHERE id = $1
+	`, args.StackID, args.RunID).Scan(&maxConcurrent, &activeRuns)
+	if err != nil {
+		return w.failRun(ctx, orgID, args.RunID, fmt.Errorf("load stack concurrency: %w", err))
 	}
-	if err := w.setStatus(ctx, orgID, args.RunID, "preparing", nil); err != nil {
-		return "", err
+	if maxConcurrent != nil && activeRuns >= *maxConcurrent {
+		return w.failRun(ctx, orgID, args.RunID, fmt.Errorf("stack concurrency cap (%d) reached", *maxConcurrent))
 	}
-	// Managed Pulumi state only accepts an apply from a run that says so.
-	next := "planning"
-	if args.Tool == "pulumi" && runType == "apply" {
-		next = "applying"
-	}
-	return runType, w.setStatus(ctx, orgID, args.RunID, next, nil)
+
+	return nil
+}
+
+// transitionToExecution can only advance a claimed run that was not canceled.
+func (w *RunWorker) transitionToExecution(ctx context.Context, orgID, runID, status string) (bool, error) {
+	return w.setStatus(ctx, orgID, runID, status)
 }
 
 // loadRunEnv gathers all env vars for a run job, logging warnings for non-fatal
@@ -474,8 +521,8 @@ func (w *RunWorker) completeRun(ctx context.Context, log *slog.Logger, orgID str
 	return w.finalizer.Complete(ctx, log, orgID, args)
 }
 
-func (w *RunWorker) setStatus(ctx context.Context, orgID, runID, status string, finishedAt *time.Time) error {
-	return w.finalizer.SetStatus(ctx, orgID, runID, status, finishedAt)
+func (w *RunWorker) setStatus(ctx context.Context, orgID, runID, status string) (bool, error) {
+	return w.finalizer.SetStatus(ctx, orgID, runID, status)
 }
 
 func (w *RunWorker) failRun(ctx context.Context, orgID, runID string, cause error) error {
@@ -732,4 +779,8 @@ func defaultAudience(provider, issuer string) string {
 		return issuer
 	}
 	return issuer
+}
+
+func (w *RunWorker) auditStatus(ctx context.Context, orgID, runID, status string) {
+	audit.Record(ctx, w.pool, audit.Event{ActorType: "runner", Action: "run." + status, ResourceID: runID, ResourceType: "run", OrgID: orgID})
 }

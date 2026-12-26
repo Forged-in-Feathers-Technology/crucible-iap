@@ -5,14 +5,19 @@ package vault
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ponack/crucible-iap/internal/kms"
 )
+
+// undefinedTable is the Postgres SQLSTATE for a missing relation.
+const undefinedTable = "42P01"
 
 // LoadOrCreate loads the deployment vault salt from the vault_config table,
 // creating it on first boot. If the one-time data migration has not yet run
@@ -43,8 +48,13 @@ func LoadOrCreate(ctx context.Context, pool *pgxpool.Pool, secretKey string) (*V
 		ON CONFLICT (id) DO NOTHING
 	`, candidate)
 	if err != nil {
-		// Table doesn't exist → pre-migration deployment; fall back gracefully.
 		_ = tx.Rollback(ctx)
+		// Only a missing table means a pre-migration deployment. Any other
+		// failure must stop startup: the nil-salt key cannot read salted secrets.
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != undefinedTable {
+			return nil, fmt.Errorf("insert vault salt: %w", err)
+		}
 		slog.Warn("vault_config table not found — running without HKDF salt; apply migrations to enable")
 		return New(secretKey), nil
 	}

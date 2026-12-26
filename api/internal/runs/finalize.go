@@ -5,6 +5,8 @@ package runs
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/ponack/crucible-iap/internal/audit"
 	"github.com/ponack/crucible-iap/internal/deps"
 	"github.com/ponack/crucible-iap/internal/notify"
+	"github.com/ponack/crucible-iap/internal/policies"
 	"github.com/ponack/crucible-iap/internal/policy"
 	"github.com/ponack/crucible-iap/internal/projects"
 	"github.com/ponack/crucible-iap/internal/pulumistate"
@@ -25,10 +28,11 @@ type Finalizer struct {
 	queue    *queue.Client
 	notifier *notify.Notifier
 	engine   *policy.Engine
+	policyDB policies.Queryer
 }
 
 func NewFinalizer(pool *pgxpool.Pool, q *queue.Client, n *notify.Notifier, e *policy.Engine) *Finalizer {
-	return &Finalizer{pool: pool, queue: q, notifier: n, engine: e}
+	return &Finalizer{pool: pool, queue: q, notifier: n, engine: e, policyDB: pool}
 }
 
 // Complete drives terminal state for a successful execution. It evaluates
@@ -77,7 +81,15 @@ func (f *Finalizer) Complete(ctx context.Context, log *slog.Logger, orgID string
 func (f *Finalizer) completePlanPhase(ctx context.Context, log *slog.Logger, orgID string, args queue.RunJobArgs) error {
 	denied, requiresApproval, err := f.evaluatePlanPolicies(ctx, log, args)
 	if err != nil {
-		log.Warn("policy evaluation failed, proceeding without policy gate", "err", err)
+		log.Error("policy evaluation failed", "run_id", args.RunID, "err", err)
+		var loadErr *policies.LoadError
+		var policyIDs []string
+		if errors.As(err, &loadErr) {
+			policyIDs = loadErr.IDs
+		}
+		details, _ := json.Marshal(map[string]any{"run_id": args.RunID, "policy_ids": policyIDs, "error": err.Error()})
+		audit.Record(ctx, f.pool, audit.Event{ActorType: "runner", Action: "policy.error", ResourceID: args.RunID, ResourceType: "run", OrgID: orgID, Context: details})
+		return f.Fail(ctx, orgID, args.RunID, err)
 	}
 	if denied {
 		return f.Fail(ctx, orgID, args.RunID, fmt.Errorf("blocked by policy"))
@@ -97,7 +109,7 @@ func (f *Finalizer) completePlanPhase(ctx context.Context, log *slog.Logger, org
 		now := time.Now()
 		changed, err := f.finishExecution(ctx, args.RunID,
 			`UPDATE runs SET status = 'confirmed', approved_by = NULL, approved_at = $1
-			 WHERE id = $2 AND status <> 'canceled'`,
+			 WHERE id = $2 AND status NOT IN ('finished','failed','canceled','discarded')`,
 			now, args.RunID,
 		)
 		if err != nil {
@@ -126,7 +138,7 @@ func (f *Finalizer) completePlanPhase(ctx context.Context, log *slog.Logger, org
 func (f *Finalizer) Fail(ctx context.Context, orgID, runID string, cause error) error {
 	now := time.Now()
 	changed, err := f.finishExecution(ctx, runID,
-		`UPDATE runs SET status = 'failed', finished_at = $1 WHERE id = $2 AND status <> 'canceled'`, now, runID)
+		`UPDATE runs SET status = 'failed', finished_at = $1 WHERE id = $2 AND status NOT IN ('finished','failed','canceled','discarded')`, now, runID)
 	if err != nil {
 		slog.Warn("finalizer: mark run failed", "run_id", runID, "err", err)
 	}
@@ -173,7 +185,7 @@ func (f *Finalizer) finishExecution(ctx context.Context, runID, query string, ar
 
 func (f *Finalizer) finishStatus(ctx context.Context, orgID, runID, status string, at time.Time) (bool, error) {
 	changed, err := f.finishExecution(ctx, runID,
-		`UPDATE runs SET status = $1, finished_at = $2 WHERE id = $3 AND status <> 'canceled'`, status, at, runID)
+		`UPDATE runs SET status = $1, finished_at = $2 WHERE id = $3 AND status NOT IN ('finished','failed','canceled','discarded')`, status, at, runID)
 	if err != nil || !changed {
 		return false, err
 	}
@@ -263,22 +275,19 @@ func (f *Finalizer) maybeRetryDepRun(ctx context.Context, orgID, runID string) {
 }
 
 // SetStatus updates run status, setting started_at on the first transition.
-func (f *Finalizer) SetStatus(ctx context.Context, orgID, runID, status string, finishedAt *time.Time) error {
-	var err error
-	if finishedAt != nil {
-		_, err = f.pool.Exec(ctx, `UPDATE runs SET status = $1, finished_at = $2 WHERE id = $3`, status, finishedAt, runID)
-	} else {
-		_, err = f.pool.Exec(ctx, `
-			UPDATE runs SET status = $1,
-			       started_at = CASE WHEN started_at IS NULL THEN now() ELSE started_at END
-			WHERE id = $2
-		`, status, runID)
-	}
+func (f *Finalizer) SetStatus(ctx context.Context, orgID, runID, status string) (bool, error) {
+	tag, err := f.pool.Exec(ctx, `
+  UPDATE runs SET status = $1, started_at = COALESCE(started_at, now())
+  WHERE id = $2 AND status NOT IN ('finished','failed','canceled','discarded')
+ `, status, runID)
 	if err != nil {
-		return err
+		return false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
 	}
 	f.auditStatus(ctx, orgID, runID, status)
-	return nil
+	return true, nil
 }
 
 func (f *Finalizer) auditStatus(ctx context.Context, orgID, runID, status string) {
@@ -344,11 +353,11 @@ func (f *Finalizer) evaluatePlanPolicies(ctx context.Context, log *slog.Logger, 
 		"stack": map[string]any{"id": args.StackID, "name": stackName, "slug": stackSlug},
 	}
 
-	rows, err := f.pool.Query(ctx, `
+	rows, err := f.policyDB.Query(ctx, `
 		SELECT DISTINCT p.id
 		FROM policies p
 		JOIN stacks s ON s.id = $1
-		WHERE p.is_active = true
+		WHERE p.org_id = s.org_id
 		  AND p.type = ANY($2)
 		  AND (
 		    EXISTS (SELECT 1 FROM stack_policies sp WHERE sp.stack_id = $1 AND sp.policy_id = p.id)
@@ -359,20 +368,16 @@ func (f *Finalizer) evaluatePlanPolicies(ctx context.Context, log *slog.Logger, 
 	if err != nil {
 		return false, false, fmt.Errorf("query stack policies: %w", err)
 	}
-	var policyIDs []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err == nil {
-			policyIDs = append(policyIDs, id)
-		}
+	policyIDs, err := policies.CollectIDs(rows)
+	if err != nil {
+		return false, false, fmt.Errorf("enumerate stack %s policies: %w", args.StackID, err)
 	}
-	rows.Close()
 
 	if len(policyIDs) == 0 {
 		return false, false, nil
 	}
 
-	_, records, err := f.engine.EvaluateByIDs(ctx, policyIDs, input)
+	_, records, err := policies.EvaluateCurrentByIDs(ctx, f.policyDB, f.engine, policyIDs, input)
 	if err != nil {
 		return false, false, fmt.Errorf("evaluate policies: %w", err)
 	}

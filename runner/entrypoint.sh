@@ -7,6 +7,29 @@ set -euo pipefail
 log()  { echo "[crucible-runner] $*" >&2; }
 fail() { log "ERROR: $*"; exit 1; }
 
+# Keep the engine and its plugins in one process group. SIGINT lets the engine
+# release its state lock without terminating providers before it can do so.
+supervise() {
+    local job_pid status=0 interrupted=0
+    set -m
+    (
+        trap 'log "run canceled"; exit 143' INT TERM
+        "$@"
+    ) &
+    job_pid=$!
+    set +m
+    trap 'if (( interrupted == 0 )); then interrupted=1; kill -INT -- "-$job_pid" 2>/dev/null || true; fi' TERM INT
+    while :; do
+        wait "$job_pid" || status=$?
+        # A signal interrupts wait before the child has exited; keep waiting
+        # until the engine has handled its one interrupt and released its lock.
+        if ! kill -0 "$job_pid" 2>/dev/null; then break; fi
+    done
+    trap - TERM INT
+    if (( interrupted )); then return 143; fi
+    return "$status"
+}
+
 # ── Validate required environment ────────────────────────────────────────────
 : "${CRUCIBLE_RUN_ID:?CRUCIBLE_RUN_ID is required}"
 : "${CRUCIBLE_STACK_ID:?CRUCIBLE_STACK_ID is required}"
@@ -912,6 +935,8 @@ else
     log "VCS auth: none (public repo or no integration assigned)"
 fi
 
+trap 'log "run canceled"; exit 143' TERM INT
+
 # ── Clone repository ──────────────────────────────────────────────────────────
 log "cloning ${CRUCIBLE_REPO_URL} @ ${CRUCIBLE_REPO_BRANCH}"
 git clone --depth=1 --branch "${CRUCIBLE_REPO_BRANCH}" \
@@ -924,6 +949,7 @@ log "working directory: ${WORKDIR}"
 cd "${WORKDIR}"
 
 # ── Dispatch ──────────────────────────────────────────────────────────────────
+dispatch_tool() {
 case "${CRUCIBLE_TOOL}" in
     opentofu)    run_opentofu   ;;
     terraform)   run_terraform  ;;
@@ -932,5 +958,10 @@ case "${CRUCIBLE_TOOL}" in
     terragrunt)  run_terragrunt ;;
     *)           fail "unsupported tool: ${CRUCIBLE_TOOL}" ;;
 esac
+
+}
+
+# A plain command preserves errexit inside the job. Never use if, || or && here.
+supervise dispatch_tool
 
 log "done"

@@ -130,12 +130,15 @@ func (h *Handler) Get(c echo.Context) error {
 	return c.JSON(http.StatusOK, s)
 }
 
+// MaxJobTimeoutMinutes bounds the configurable execution timeout.
+const MaxJobTimeoutMinutes = 480
+
 // validateRunnerFields checks runner-specific bounds for a settings update.
 func validateRunnerFields(maxConcurrent, timeoutMins, retentionDays *int, memLimit, cpuLimit *string) error {
 	if maxConcurrent != nil && (*maxConcurrent < 1 || *maxConcurrent > 50) {
 		return fmt.Errorf("runner_max_concurrent must be between 1 and 50")
 	}
-	if timeoutMins != nil && (*timeoutMins < 1 || *timeoutMins > 480) {
+	if timeoutMins != nil && (*timeoutMins < 1 || *timeoutMins > MaxJobTimeoutMinutes) {
 		return fmt.Errorf("runner_job_timeout_mins must be between 1 and 480")
 	}
 	if retentionDays != nil && *retentionDays < 0 {

@@ -55,6 +55,8 @@ trap cleanup EXIT
 # Never attach to an install's shared runner network. This smoke owns the
 # globally named network only when it was absent at entry.
 if docker network inspect "$network" >/dev/null 2>&1; then echo "refusing existing Docker network: $network" >&2; exit 1; fi
+# Every port is probed and published on 127.0.0.1 only: some GitHub runners hold
+# 127.0.0.2:443, which blocks a wildcard bind (actions/runner-images#15496).
 for port in 80 443 13000 13001 18080; do
   probe_name="${project}-port-${port}"
   if ! docker run -d --rm --name "$probe_name" -p "127.0.0.1:${port}:80" alpine:3.21 sh -c 'sleep 30' >/dev/null 2>&1; then
@@ -94,6 +96,8 @@ CRUCIBLE_API_PORT=18080
 CRUCIBLE_UI_EXPOSE=127.0.0.1
 CRUCIBLE_UI_PORT=13000
 CRUCIBLE_GRAFANA_PORT=13001
+HTTP_PORT=127.0.0.1:80
+HTTPS_PORT=127.0.0.1:443
 RUNNER_API_URL=http://crucible-api:8080
 RUNNER_DEFAULT_IMAGE=${refs[2]}
 ENV

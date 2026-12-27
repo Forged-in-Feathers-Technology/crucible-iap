@@ -419,7 +419,9 @@ func LoadForStack(ctx context.Context, pool *pgxpool.Pool, v *vault.Vault, stack
 	rows, err := pool.Query(ctx, `
 		SELECT vv.name, vv.value_enc, vv.variable_set_id
 		FROM stack_variable_sets svs
-		JOIN variable_set_vars vv ON vv.variable_set_id = svs.variable_set_id
+		JOIN stacks s ON s.id = svs.stack_id
+		JOIN variable_sets vs ON vs.id = svs.variable_set_id AND vs.org_id = s.org_id
+		JOIN variable_set_vars vv ON vv.variable_set_id = vs.id
 		WHERE svs.stack_id = $1
 		ORDER BY svs.attached_at, vv.name
 	`, stackID)

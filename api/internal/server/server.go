@@ -282,6 +282,7 @@ func (s *Server) registerPublicRoutes(
 func (s *Server) registerAuthGroup(e *echo.Echo) *echo.Group {
 	api := e.Group("/api/v1")
 	api.Use(auth.JWTMiddleware(s.cfg.SecretKey))
+	api.Use(cruciblemw.RequireStackInOrg(s.pool))
 	return api
 }
 

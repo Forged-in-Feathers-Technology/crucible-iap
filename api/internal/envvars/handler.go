@@ -158,7 +158,7 @@ func (h *Handler) Delete(c echo.Context) error {
 // This is called internally by the worker — never exposed via the API.
 func LoadForStack(ctx context.Context, pool *pgxpool.Pool, v *vault.Vault, stackID string) ([]string, error) {
 	rows, err := pool.Query(ctx, `
-		SELECT name, value_enc FROM stack_env_vars WHERE stack_id = $1
+		SELECT name, value_enc FROM stack_env_vars WHERE stack_id = $1 AND org_id = (SELECT org_id FROM stacks WHERE id = $1)
 	`, stackID)
 	if err != nil {
 		return nil, err

@@ -109,7 +109,7 @@ func (w *PolicySyncWorker) loadSource(ctx context.Context, id string) (sourceCon
 		       COALESCE(oi.config_enc, ''::bytea),
 		       pgs.mirror_mode
 		FROM policy_git_sources pgs
-		LEFT JOIN org_integrations oi ON oi.id = pgs.vcs_integration_id
+		LEFT JOIN org_integrations oi ON oi.id = pgs.vcs_integration_id AND oi.org_id = pgs.org_id
 		WHERE pgs.id = $1
 	`, id).Scan(&s.orgID, &s.repoURL, &s.branch, &s.path,
 		&s.vcsProvider, &s.vcsBaseURL, &s.integID, &s.integEnc, &s.mirrorMode)

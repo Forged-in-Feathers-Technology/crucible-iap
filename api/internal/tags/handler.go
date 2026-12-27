@@ -201,6 +201,13 @@ func (h *Handler) SetTags(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
 	for _, tagID := range req.TagIDs {
+		var owned bool
+		if err := tx.QueryRow(c.Request().Context(),
+			`SELECT EXISTS(SELECT 1 FROM tags WHERE id = $1 AND org_id = $2)`,
+			tagID, orgID,
+		).Scan(&owned); err != nil || !owned {
+			return echo.NewHTTPError(http.StatusBadRequest, "invalid tag id: "+tagID)
+		}
 		if _, err := tx.Exec(c.Request().Context(),
 			`INSERT INTO stack_tags (stack_id, tag_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
 			stackID, tagID,

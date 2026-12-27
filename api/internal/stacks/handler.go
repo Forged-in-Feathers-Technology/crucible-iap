@@ -2,6 +2,8 @@
 package stacks
 
 import (
+	"log/slog"
+	"errors"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -15,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
+	"github.com/ponack/crucible-iap/internal/orgscope"
 	"github.com/ponack/crucible-iap/internal/access"
 	"github.com/ponack/crucible-iap/internal/audit"
 	"github.com/ponack/crucible-iap/internal/notify"
@@ -463,6 +466,12 @@ func (h *Handler) Create(c echo.Context) error {
 		req.Slug = slugify(req.Name)
 	}
 
+	if err := checkStackLinks(c.Request().Context(), h.pool, orgID,
+		stackLink{"project_id", orgscope.Projects, req.ProjectID},
+	); err != nil {
+		return err
+	}
+
 	secret, err := webhookSecret()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to generate webhook secret")
@@ -896,6 +905,14 @@ func (h *Handler) Update(c echo.Context) error {
 		}
 	}
 
+	if err := checkStackLinks(c.Request().Context(), h.pool, orgID,
+		stackLink{"worker_pool_id", orgscope.WorkerPools, req.WorkerPoolID},
+		stackLink{"project_id", orgscope.Projects, req.ProjectID},
+		stackLink{"pr_preview_template_id", orgscope.StackTemplates, req.PRPreviewTemplateID},
+	); err != nil {
+		return err
+	}
+
 	if req.ApprovalChain != nil {
 		if err := validateApprovalChain(c.Request().Context(), h.pool, orgID, *req.ApprovalChain); err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
@@ -1005,9 +1022,30 @@ func loadCloneSource(ctx context.Context, pool *pgxpool.Pool, srcID, orgID strin
 	return s, err
 }
 
+// stackLink is a request field that points a stack at another object.
+type stackLink struct {
+	field string
+	table orgscope.Table
+	id    *string
+}
+
+func checkStackLinks(ctx context.Context, pool *pgxpool.Pool, orgID string, links ...stackLink) error {
+	for _, l := range links {
+		err := orgscope.Check(ctx, pool, l.table, orgID, l.id)
+		if errors.Is(err, orgscope.ErrForeign) {
+			return echo.NewHTTPError(http.StatusBadRequest, l.field+" not found in this org")
+		}
+		if err != nil {
+			slog.Error("stacks: link check failed", "field", l.field, "err", err)
+			return echo.NewHTTPError(http.StatusInternalServerError, "failed to validate "+l.field)
+		}
+	}
+	return nil
+}
+
 func loadCloneEnvVars(ctx context.Context, pool *pgxpool.Pool, srcID string) ([]cloneEnvRow, error) {
 	rows, err := pool.Query(ctx,
-		`SELECT name, is_secret, value_enc FROM stack_env_vars WHERE stack_id = $1`, srcID)
+		`SELECT name, is_secret, value_enc FROM stack_env_vars WHERE stack_id = $1 AND org_id = (SELECT org_id FROM stacks WHERE id = $1)`, srcID)
 	if err != nil {
 		return nil, err
 	}

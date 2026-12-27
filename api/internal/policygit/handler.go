@@ -3,17 +3,21 @@
 package policygit
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
+	"github.com/ponack/crucible-iap/internal/orgscope"
 	"github.com/ponack/crucible-iap/internal/policy"
 	"github.com/ponack/crucible-iap/internal/queue"
 )
@@ -119,6 +123,10 @@ func (h *Handler) Create(c echo.Context) error {
 		body.Path = "."
 	}
 
+	if err := h.checkIntegration(c.Request().Context(), orgID, body.VCSIntegrationID); err != nil {
+		return err
+	}
+
 	secret, err := generateSecret()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to generate secret")
@@ -156,6 +164,10 @@ func (h *Handler) Update(c echo.Context) error {
 	}
 	if err := c.Bind(&body); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid body")
+	}
+
+	if err := h.checkIntegration(c.Request().Context(), orgID, body.VCSIntegrationID); err != nil {
+		return err
 	}
 
 	tag, err := h.pool.Exec(c.Request().Context(), `
@@ -268,4 +280,16 @@ func generateSecret() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
+}
+
+func (h *Handler) checkIntegration(ctx context.Context, orgID string, id *string) error {
+	err := orgscope.Check(ctx, h.pool, orgscope.Integrations, orgID, id)
+	if errors.Is(err, orgscope.ErrForeign) {
+		return echo.NewHTTPError(http.StatusBadRequest, "vcs_integration_id not found in this org")
+	}
+	if err != nil {
+		slog.Error("policy git: integration check failed", "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to validate vcs_integration_id")
+	}
+	return nil
 }

@@ -124,6 +124,8 @@ func (h *Handler) Claim(c echo.Context) error {
 		WITH next_run AS (
 		    SELECT id, status FROM runs
 		    WHERE worker_pool_id = $1 AND status IN ('queued', 'confirmed')
+		      AND EXISTS (SELECT 1 FROM stacks s JOIN worker_pools p ON p.org_id = s.org_id
+		                  WHERE s.id = runs.stack_id AND p.id = $1)
 		    ORDER BY queued_at ASC
 		    FOR UPDATE SKIP LOCKED
 		    LIMIT 1

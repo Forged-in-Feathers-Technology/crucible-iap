@@ -378,6 +378,15 @@ func (h *Handler) AttachPolicy(c echo.Context) error {
 	stackID := c.Param("id")
 	policyID := c.Param("policyID")
 
+	orgID, _ := c.Get("orgID").(string)
+	var owned bool
+	if err := h.pool.QueryRow(c.Request().Context(),
+		`SELECT EXISTS(SELECT 1 FROM policies WHERE id = $1 AND org_id = $2)`,
+		policyID, orgID,
+	).Scan(&owned); err != nil || !owned {
+		return echo.NewHTTPError(http.StatusNotFound, "policy not found")
+	}
+
 	_, err := h.pool.Exec(c.Request().Context(), `
 		INSERT INTO stack_policies (stack_id, policy_id) VALUES ($1, $2)
 		ON CONFLICT DO NOTHING

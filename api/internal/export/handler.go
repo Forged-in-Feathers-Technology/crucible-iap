@@ -317,7 +317,7 @@ func (h *Handler) exportStacks(ctx context.Context, orgID string) ([]ExportedSta
 
 func (h *Handler) exportEnvVars(ctx context.Context, stackID string) ([]ExportedEnvVar, error) {
 	rows, err := h.pool.Query(ctx, `
-		SELECT name, is_secret, value_enc FROM stack_env_vars WHERE stack_id = $1 ORDER BY name
+		SELECT name, is_secret, value_enc FROM stack_env_vars WHERE stack_id = $1 AND org_id = (SELECT org_id FROM stacks WHERE id = $1) ORDER BY name
 	`, stackID)
 	if err != nil {
 		return nil, err

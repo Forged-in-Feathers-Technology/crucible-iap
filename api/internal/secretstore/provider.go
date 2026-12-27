@@ -33,7 +33,7 @@ func Resolve(ctx context.Context, pool *pgxpool.Pool, v *vault.Vault, stackID st
 	err := pool.QueryRow(ctx, `
 		SELECT oi.id, oi.type, oi.config_enc
 		FROM stacks s
-		JOIN org_integrations oi ON oi.id = s.secret_integration_id
+		JOIN org_integrations oi ON oi.id = s.secret_integration_id AND oi.org_id = s.org_id
 		WHERE s.id = $1
 	`, stackID).Scan(&integrationID, &itype, &configEnc)
 	if err != nil {
@@ -112,7 +112,7 @@ func LoadVCSToken(ctx context.Context, pool *pgxpool.Pool, v *vault.Vault, stack
 	err := pool.QueryRow(ctx, `
 		SELECT oi.id, oi.config_enc
 		FROM stacks s
-		JOIN org_integrations oi ON oi.id = s.vcs_integration_id
+		JOIN org_integrations oi ON oi.id = s.vcs_integration_id AND oi.org_id = s.org_id
 		WHERE s.id = $1
 	`, stackID).Scan(&integrationID, &configEnc)
 	if errors.Is(err, pgx.ErrNoRows) {

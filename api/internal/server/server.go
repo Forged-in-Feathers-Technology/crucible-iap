@@ -214,7 +214,7 @@ func (s *Server) registerRoutes(store *storage.Client, q *queue.Client, policyHa
 	api.POST("/compliance/exports", complianceExportHandler.Export, adminRole)
 	s.registerValidationRoutes(api, validationHandler, member)
 	s.registerSIEMRoutes(api, siemHandler, adminRole)
-	s.registerBYOKRoutes(api, byokHandler, adminRole)
+	s.registerBYOKRoutes(api, byokHandler, instanceAdmin)
 	s.registerSystemRoutes(api, auditHandler, settingsHandler, tmplHandler,
 		blueprintHandler, exportHandler, workerPoolHandler, varSetHandler, adminRole, member, instanceAdmin)
 	s.registerRegistryRoutes(e, api, registryHandler, providersHandler, adminRole, member)

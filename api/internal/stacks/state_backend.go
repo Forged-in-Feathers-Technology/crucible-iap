@@ -90,6 +90,9 @@ func (h *Handler) UpsertStateBackend(c echo.Context) error {
 	if len(req.Config) == 0 {
 		return echo.NewHTTPError(http.StatusBadRequest, "config is required")
 	}
+	if err := statebackend.ValidateConfig(req.Provider, req.Config); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
 
 	var exists bool
 	if err := h.pool.QueryRow(c.Request().Context(),

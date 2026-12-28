@@ -52,6 +52,9 @@ func Resolve(ctx context.Context, pool *pgxpool.Pool, v *vault.Vault, stackID st
 		if err := json.Unmarshal(plaintext, &cfg); err != nil {
 			return nil, err
 		}
+		if err := cfg.validate(); err != nil {
+			return nil, err
+		}
 		return &S3Backend{cfg: cfg}, nil
 	case "gcs":
 		var cfg GCSConfig
@@ -67,6 +70,18 @@ func Resolve(ctx context.Context, pool *pgxpool.Pool, v *vault.Vault, stackID st
 		return &AzureBackend{cfg: cfg}, nil
 	}
 	return nil, errors.New("unknown state backend provider: " + provider)
+}
+
+// ValidateConfig rejects a backend config that could never be used.
+func ValidateConfig(provider string, raw []byte) error {
+	if provider != "s3" {
+		return nil
+	}
+	var cfg S3Config
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return errors.New("invalid s3 state backend config")
+	}
+	return cfg.validate()
 }
 
 // IsNotFound reports whether err represents a missing state object.

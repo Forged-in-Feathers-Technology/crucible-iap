@@ -84,15 +84,15 @@ The runner container communicates back to the API using a short-lived JWT. It ca
 Every image Crucible publishes is signed with [cosign](https://docs.sigstore.dev/cosign/overview/) (keyless, through GitHub Actions) and carries a CycloneDX SBOM attestation: `crucible-iap-api`, `crucible-iap-ui`, `crucible-iap-runner` and `crucible-agent` at `ghcr.io/forged-in-feathers-technology`. One command checks all four:
 
 ```bash
-scripts/verify-images.sh 0.10.3     # a release (the tag without its leading v)
+scripts/verify-images.sh 0.10.4     # a release (the tag without its leading v)
 scripts/verify-images.sh edge       # the images built from main
 ```
 
 Run it from a checkout, or fetch the script from the release tag first:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/Forged-in-Feathers-Technology/crucible-iap/v0.10.3/scripts/verify-images.sh
-bash verify-images.sh 0.10.3
+curl -fLO https://raw.githubusercontent.com/Forged-in-Feathers-Technology/crucible-iap/v0.10.4/scripts/verify-images.sh
+bash verify-images.sh 0.10.4
 ```
 
 It needs **cosign 2.6.3 or newer**. Images are signed with cosign 3, which stores the signature as a sigstore bundle. Older clients do not look there and print `no signatures found` for a signed image, which looks the same as an unsigned one, so the script refuses to run with an older cosign.
@@ -103,14 +103,14 @@ To check one image by hand:
 
 ```bash
 cosign verify \
-  --certificate-identity https://github.com/Forged-in-Feathers-Technology/crucible-iap/.github/workflows/ci.yml@refs/tags/v0.10.3 \
+  --certificate-identity https://github.com/Forged-in-Feathers-Technology/crucible-iap/.github/workflows/ci.yml@refs/tags/v0.10.4 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  ghcr.io/forged-in-feathers-technology/crucible-iap-api:0.10.3
+  ghcr.io/forged-in-feathers-technology/crucible-iap-api:0.10.4
 
 cosign verify-attestation --type cyclonedx \
-  --certificate-identity https://github.com/Forged-in-Feathers-Technology/crucible-iap/.github/workflows/ci.yml@refs/tags/v0.10.3 \
+  --certificate-identity https://github.com/Forged-in-Feathers-Technology/crucible-iap/.github/workflows/ci.yml@refs/tags/v0.10.4 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  ghcr.io/forged-in-feathers-technology/crucible-iap-api:0.10.3
+  ghcr.io/forged-in-feathers-technology/crucible-iap-api:0.10.4
 ```
 
 **SBOMs.** From v0.10.0 each GitHub Release also carries the four SBOMs as assets: `crucible-iap-api-sbom.cdx.json`, `crucible-iap-ui-sbom.cdx.json`, `crucible-iap-runner-sbom.cdx.json` and `crucible-agent-sbom.cdx.json`.
@@ -159,7 +159,7 @@ Cloud provider credentials for runner jobs are injected at container start and a
 
 By default, the HKDF master key that protects every vault row is derived from `CRUCIBLE_SECRET_KEY` (server env). BYOK replaces that derivation with a random 32-byte master wrapped by a key in your own KMS. The wrapped blob is stored in `vault_config.master_key_wrapped`; the plaintext master is unwrapped once at server boot and held in memory.
 
-Enable, rotate, and disable from **Settings → BYOK** (admin only). Each transition re-encrypts every vault-protected row in a single transaction and atomically swaps the in-memory master after commit.
+Enable, rotate, and disable from **Settings → BYOK** (instance admin only). Each transition re-encrypts every vault-protected row in a single transaction and atomically swaps the in-memory master after commit.
 
 ### Supported providers
 
@@ -167,7 +167,7 @@ Enable, rotate, and disable from **Settings → BYOK** (admin only). Each transi
 | -------- | ---------------- | -------------- |
 | AWS KMS | `aws_kms` | KMS key ARN or alias |
 | HashiCorp Vault Transit | `hc_vault_transit` | Transit key name |
-| Azure Key Vault | `azure_kv` | Full key URL `https://{vault}.vault.azure.net/keys/{name}[/{version}]` |
+| Azure Key Vault | `azure_kv` | Full key URL `https://{vault}.vault.azure.net/keys/{name}[/{version}]`; other hosts are refused |
 
 ### Environment variables
 

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { byok, type BYOKStatus, type KMSProvider } from '$lib/api/client';
+	import { auth } from '$lib/stores/auth.svelte';
 	import { toast } from '$lib/stores/toasts.svelte';
 	import Skeleton from '$lib/components/Skeleton.svelte';
 
@@ -44,6 +45,10 @@
 	onMount(load);
 
 	async function load() {
+		if (!auth.isInstanceAdmin) {
+			loading = false;
+			return;
+		}
 		loading = true;
 		error = null;
 		try {
@@ -132,7 +137,11 @@
 		</p>
 	</div>
 
-	{#if loading}
+	{#if !auth.isInstanceAdmin}
+		<p class="text-sm text-zinc-400">
+			The vault master key is shared by every organization, so only an instance admin can manage it.
+		</p>
+	{:else if loading}
 		<Skeleton variant="card" rows={2} />
 	{:else if error}
 		<p class="text-red-400 text-sm">{error}</p>

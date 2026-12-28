@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Package byok exposes the BYOK control plane (status / test / enable / rotate
-// / disable) as admin-only HTTP endpoints. The actual transitions live in the
+// / disable) as instance-admin-only HTTP endpoints. The actual transitions live in the
 // vault package — this layer just authenticates, audits, and serialises requests.
 package byok
 

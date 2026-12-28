@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -20,8 +19,8 @@ import (
 // AWSConfig holds the credentials and target secrets for AWS Secrets Manager.
 type AWSConfig struct {
 	Region string `json:"region"`
-	// Static credentials (optional — falls back to AWS_ACCESS_KEY_ID /
-	// AWS_SECRET_ACCESS_KEY environment variables when omitted).
+	// Static credentials, required. The server's own AWS_* variables are never
+	// used: the integration's author chooses which secrets are read.
 	AccessKeyID     string `json:"access_key_id,omitempty"`
 	SecretAccessKey string `json:"secret_access_key,omitempty"`
 	// SecretNames is the list of secret ARNs or names to fetch.
@@ -53,16 +52,9 @@ func (p *AWSProvider) FetchSecrets(ctx context.Context) (map[string]string, erro
 		return nil, fmt.Errorf("aws_sm: secret_names must not be empty")
 	}
 
-	accessKeyID := p.cfg.AccessKeyID
-	secretAccessKey := p.cfg.SecretAccessKey
-	if accessKeyID == "" {
-		accessKeyID = os.Getenv("AWS_ACCESS_KEY_ID")
-	}
-	if secretAccessKey == "" {
-		secretAccessKey = os.Getenv("AWS_SECRET_ACCESS_KEY")
-	}
+	accessKeyID, secretAccessKey := p.cfg.AccessKeyID, p.cfg.SecretAccessKey
 	if accessKeyID == "" || secretAccessKey == "" {
-		return nil, fmt.Errorf("aws_sm: credentials required — set access_key_id/secret_access_key or AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY environment variables")
+		return nil, fmt.Errorf("aws_sm: access_key_id and secret_access_key are required")
 	}
 
 	endpoint := "https://secretsmanager." + p.cfg.Region + ".amazonaws.com"

@@ -7,10 +7,10 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 )
@@ -49,16 +49,13 @@ func (b *S3Backend) objectURL(stackID string) string {
 	return "https://" + b.cfg.Bucket + ".s3." + b.cfg.Region + ".amazonaws.com/" + key
 }
 
-func (b *S3Backend) creds() (keyID, secret string) {
-	keyID = b.cfg.AccessKeyID
-	secret = b.cfg.SecretAccessKey
-	if keyID == "" {
-		keyID = os.Getenv("AWS_ACCESS_KEY_ID")
+// validate requires the backend's own keys. The server's AWS_* variables are
+// never used: the stack's author chooses the bucket and object key.
+func (c S3Config) validate() error {
+	if c.AccessKeyID == "" || c.SecretAccessKey == "" {
+		return errors.New("s3 state backend: access_key_id and secret_access_key are required")
 	}
-	if secret == "" {
-		secret = os.Getenv("AWS_SECRET_ACCESS_KEY")
-	}
-	return
+	return nil
 }
 
 func (b *S3Backend) GetState(ctx context.Context, stackID string) (io.ReadCloser, error) {
@@ -68,8 +65,10 @@ func (b *S3Backend) GetState(ctx context.Context, stackID string) (io.ReadCloser
 		return nil, err
 	}
 
-	keyID, secret := b.creds()
-	s3SignRequest(req, nil, keyID, secret, b.cfg.Region)
+	if err := b.cfg.validate(); err != nil {
+		return nil, err
+	}
+	s3SignRequest(req, nil, b.cfg.AccessKeyID, b.cfg.SecretAccessKey, b.cfg.Region)
 
 	resp, err := b.httpClient().Do(req)
 	if err != nil {
@@ -94,8 +93,10 @@ func (b *S3Backend) PutState(ctx context.Context, stackID string, data []byte) e
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	keyID, secret := b.creds()
-	s3SignRequest(req, data, keyID, secret, b.cfg.Region)
+	if err := b.cfg.validate(); err != nil {
+		return err
+	}
+	s3SignRequest(req, data, b.cfg.AccessKeyID, b.cfg.SecretAccessKey, b.cfg.Region)
 
 	resp, err := b.httpClient().Do(req)
 	if err != nil {
@@ -115,8 +116,10 @@ func (b *S3Backend) DeleteState(ctx context.Context, stackID string) error {
 		return err
 	}
 
-	keyID, secret := b.creds()
-	s3SignRequest(req, nil, keyID, secret, b.cfg.Region)
+	if err := b.cfg.validate(); err != nil {
+		return err
+	}
+	s3SignRequest(req, nil, b.cfg.AccessKeyID, b.cfg.SecretAccessKey, b.cfg.Region)
 
 	resp, err := b.httpClient().Do(req)
 	if err != nil {

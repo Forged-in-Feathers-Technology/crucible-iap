@@ -36,9 +36,22 @@ type AzureKVProvider struct {
 	tokenExpires time.Time
 }
 
+// checkAzureKeyURL restricts the key URL to Azure Key Vault: the server sends
+// its access token and the vault master key there.
+func checkAzureKeyURL(keyID string) error {
+	u, err := url.Parse(keyID)
+	if err == nil && u.Scheme == "https" && u.User == nil && u.RawQuery == "" && u.Fragment == "" &&
+		(u.Port() == "" || u.Port() == "443") &&
+		strings.HasSuffix(strings.ToLower(u.Hostname()), ".vault.azure.net") &&
+		strings.HasPrefix(u.Path, "/keys/") {
+		return nil
+	}
+	return fmt.Errorf("azure_kv: key id must be the full key URL (https://{vault}.vault.azure.net/keys/{name}[/{version}])")
+}
+
 func newAzureKVProvider(keyID string) (*AzureKVProvider, error) {
-	if keyID == "" || !strings.HasPrefix(keyID, "https://") {
-		return nil, fmt.Errorf("azure_kv: key id must be the full key URL (https://{vault}.vault.azure.net/keys/{name}[/{version}])")
+	if err := checkAzureKeyURL(keyID); err != nil {
+		return nil, err
 	}
 	tenantID := os.Getenv("CRUCIBLE_KMS_AZURE_TENANT_ID")
 	clientID := os.Getenv("CRUCIBLE_KMS_AZURE_CLIENT_ID")
@@ -51,7 +64,12 @@ func newAzureKVProvider(keyID string) (*AzureKVProvider, error) {
 		tenantID:     tenantID,
 		clientID:     clientID,
 		clientSecret: clientSecret,
-		client:       &http.Client{Timeout: 15 * time.Second},
+		client: &http.Client{
+			Timeout: 15 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}, nil
 }
 

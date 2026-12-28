@@ -330,13 +330,13 @@
 								class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-teal-500" />
 						</div>
 						<div>
-							<label class="block text-xs text-zinc-400 mb-1" for="aws-key">Access key ID <span class="text-zinc-600">(optional)</span></label>
+							<label class="block text-xs text-zinc-400 mb-1" for="aws-key">Access key ID</label>
 							<input id="aws-key" type="text" bind:value={awsCfg.access_key_id} placeholder="AKIA…"
 								class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-teal-500" />
 						</div>
 					</div>
 					<div>
-						<label class="block text-xs text-zinc-400 mb-1" for="aws-secret">Secret access key <span class="text-zinc-600">(optional)</span></label>
+						<label class="block text-xs text-zinc-400 mb-1" for="aws-secret">Secret access key</label>
 						<input id="aws-secret" type="password" bind:value={awsCfg.secret_access_key}
 							class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-teal-500" />
 					</div>

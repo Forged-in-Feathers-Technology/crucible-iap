@@ -3377,7 +3377,7 @@
 						<input id="s3-endpoint" class="field-input font-mono text-sm" bind:value={s3Cfg.endpoint_url} placeholder="https://minio.example.com" />
 					</div>
 					<div class="space-y-1.5">
-						<label class="field-label" for="s3-key-id">Access key ID <span class="text-zinc-600">(optional)</span></label>
+						<label class="field-label" for="s3-key-id">Access key ID</label>
 						<input id="s3-key-id" class="field-input font-mono text-sm" type="password" bind:value={s3Cfg.access_key_id} placeholder="AKIA…" autocomplete="new-password" />
 					</div>
 					<div class="space-y-1.5">

@@ -199,7 +199,7 @@ Check the result after any proxy change: log in from another machine and confirm
 | `RUNNER_CPU_LIMIT` | no | `1.0` | CPU cap per runner container |
 | `CRUCIBLE_GRAFANA_EXPOSE` | no | `127.0.0.1` | Host address Grafana's port is published on. **`0.0.0.0` makes Grafana anonymously readable on your network** unless a firewall limits the port to the proxy. See [Grafana access](#grafana-access) |
 | `CADDY_ACME_EMAIL` | no | — | Blank = self-signed certificates from Caddy's local CA; an address = Let's Encrypt certificates with that email |
-| `CRUCIBLE_INSTANCE_ADMIN_EMAIL` | no | — | Email of the user who receives `is_instance_admin` on first login |
+| `CRUCIBLE_INSTANCE_ADMIN_EMAIL` | no | — | Email of the user who receives `is_instance_admin` on login. Blank = the local auth account. See [Bootstrapping an instance admin](#bootstrapping-an-instance-admin) |
 | `CRUCIBLE_DISABLE_PERSONAL_ORGS` | no | `false` | Set `true` to skip auto-creating a personal org on login (MSP mode) |
 | `TRUSTED_PROXIES` | no | — (loopback, link-local and private ranges) | Comma-separated CIDRs of proxies trusted to report the client in `X-Forwarded-For`; replaces the default when set. See [Client IP and trusted proxies](#client-ip-and-trusted-proxies) |
 
@@ -604,7 +604,12 @@ Instance admins can create, manage, and archive organizations across the entire 
 
 ### Bootstrapping an instance admin
 
-Set `CRUCIBLE_INSTANCE_ADMIN_EMAIL` in `.env` to the email address of your first instance admin. On that user's next login, `is_instance_admin` is set on their account. The env var can be removed afterwards — subsequent instance admins are granted via **Admin → Users**.
+Only an instance admin can view or change system settings (runner, retention, notification defaults, cloud OIDC default, scanning, Infracost, AI) or send system test notifications. Being an admin of an organization is not enough.
+
+- **Local auth:** with `CRUCIBLE_INSTANCE_ADMIN_EMAIL` blank, the `LOCAL_AUTH_EMAIL` account becomes instance admin at its next local login.
+- **OIDC:** set `CRUCIBLE_INSTANCE_ADMIN_EMAIL` in `.env`, restart the API and log in as that user.
+
+The flag stays on the account once granted. Further instance admins are granted via **Admin → Users**.
 
 ### MSP mode
 

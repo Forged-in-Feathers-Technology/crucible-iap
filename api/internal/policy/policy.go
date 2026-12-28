@@ -66,10 +66,7 @@ func NewEngine() *Engine {
 
 // Load compiles and registers a policy. Replaces any existing policy with the same ID.
 func (e *Engine) Load(ctx context.Context, id, name string, t Type, source string) error {
-	q, err := rego.New(
-		rego.Query(queryForType(t)),
-		rego.Module(name+".rego", source),
-	).PrepareForEval(ctx)
+	q, err := compiler(t, name+".rego", source).PrepareForEval(ctx)
 	if err != nil {
 		return fmt.Errorf("compile policy %s: %w", name, err)
 	}
@@ -110,7 +107,7 @@ func (e *Engine) prepareVersion(ctx context.Context, source VersionedPolicy) (*P
 	if cached != nil && cached.updatedAt.Equal(source.UpdatedAt) && cached.Source == source.Source && cached.Name == source.Name && cached.Type == source.Type {
 		return cached, nil
 	}
-	q, err := rego.New(rego.Query(queryForType(source.Type)), rego.Module(source.Name+".rego", source.Source)).PrepareForEval(ctx)
+	q, err := compiler(source.Type, source.Name+".rego", source.Source).PrepareForEval(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("compile policy %s: invalid policy source", source.ID)
 	}
@@ -129,10 +126,7 @@ func (e *Engine) prepareVersion(ctx context.Context, source VersionedPolicy) (*P
 // EvaluateSource compiles source and evaluates it against input in one shot,
 // without persisting the policy in the engine. Used for the dry-run sandbox.
 func (e *Engine) EvaluateSource(ctx context.Context, t Type, source string, input map[string]any) (Result, error) {
-	q, err := rego.New(
-		rego.Query(queryForType(t)),
-		rego.Module("test.rego", source),
-	).PrepareForEval(ctx)
+	q, err := compiler(t, "test.rego", source).PrepareForEval(ctx)
 	if err != nil {
 		return Result{}, fmt.Errorf("compile: %w", err)
 	}
@@ -146,10 +140,7 @@ func (e *Engine) EvaluateSource(ctx context.Context, t Type, source string, inpu
 // EvaluateSourceWithTrace is like EvaluateSource but also returns OPA's evaluation
 // trace, formatted by topdown.PrettyTrace. Used by the policy test playground.
 func (e *Engine) EvaluateSourceWithTrace(ctx context.Context, t Type, source string, input map[string]any) (Result, string, error) {
-	q, err := rego.New(
-		rego.Query(queryForType(t)),
-		rego.Module("test.rego", source),
-	).PrepareForEval(ctx)
+	q, err := compiler(t, "test.rego", source).PrepareForEval(ctx)
 	if err != nil {
 		return Result{}, "", fmt.Errorf("compile: %w", err)
 	}

@@ -26,6 +26,10 @@ Crucible uses [OPA (Open Policy Agent)](https://www.openpolicyagent.org/) with R
 6. `warn` messages are non-blocking — they are recorded and surfaced but do not stop the run
 7. Per-policy evaluation results (pass / deny / warn) are stored and shown as a badge row on the run detail page
 
+### Built-in functions that are not available
+
+Policies run inside the API and worker processes, so functions that reach the network, the file system or the process environment are disabled: `http.send`, `net.lookup_ip_addr`, `opa.runtime`, `json.match_schema` and `json.verify_schema`. A policy that uses one fails to compile, and runs that depend on it fail rather than skipping it.
+
 ---
 
 ## Policy types

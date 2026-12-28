@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import { auth } from '$lib/stores/auth.svelte';
 	import { system, type SystemSettings } from '$lib/api/client';
 
 	let settings = $state<SystemSettings | null>(null);
@@ -69,6 +70,7 @@
 	let smtpTestResult = $state<{ ok: boolean; msg: string } | null>(null);
 
 	onMount(() => {
+		if (!auth.isInstanceAdmin) return;
 		system.settings.get().then((s) => {
 			settings = s;
 			slack = { default_slack_webhook: s.default_slack_webhook ?? '' };
@@ -210,6 +212,11 @@
 		<div class="bg-green-950 border border-green-800 rounded-lg px-4 py-3 text-green-300 text-sm">Saved.</div>
 	{/if}
 
+	{#if !auth.isInstanceAdmin}
+		<p class="text-sm text-zinc-400">
+			These defaults are shared by every organization, so only an instance admin can change them.
+		</p>
+	{:else}
 	<!-- Section tabs -->
 	<div class="border-b border-zinc-800 -mx-2 px-2 flex gap-1 overflow-x-auto">
 		{#each notifSections as s}
@@ -644,5 +651,6 @@
 			</button>
 		</form>
 	</div>
+	{/if}
 	{/if}
 </div>

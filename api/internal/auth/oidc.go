@@ -113,6 +113,17 @@ func (h *Handler) LocalLogin(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to provision user")
 	}
 
+	// With no instance admin configured, the operator-defined local account is
+	// the one that manages instance-wide settings.
+	if h.instanceAdminEmail == "" {
+		if _, err := h.pool.Exec(c.Request().Context(),
+			`UPDATE users SET is_instance_admin = true WHERE id = $1 AND is_instance_admin = false`,
+			userID,
+		); err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "failed to provision user")
+		}
+	}
+
 	return h.respondWithTokens(c, userID, orgID, req.Email, req.Email)
 }
 

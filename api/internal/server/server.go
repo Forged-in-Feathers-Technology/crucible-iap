@@ -216,7 +216,7 @@ func (s *Server) registerRoutes(store *storage.Client, q *queue.Client, policyHa
 	s.registerSIEMRoutes(api, siemHandler, adminRole)
 	s.registerBYOKRoutes(api, byokHandler, adminRole)
 	s.registerSystemRoutes(api, auditHandler, settingsHandler, tmplHandler,
-		blueprintHandler, exportHandler, workerPoolHandler, varSetHandler, adminRole, member)
+		blueprintHandler, exportHandler, workerPoolHandler, varSetHandler, adminRole, member, instanceAdmin)
 	s.registerRegistryRoutes(e, api, registryHandler, providersHandler, adminRole, member)
 	s.registerAgentRoutes(e, agentHandler, runHandler)
 	s.registerAdminRoutes(api, adminHandler, instanceAdmin)
@@ -540,18 +540,18 @@ func (s *Server) registerSystemRoutes(
 	exportHandler *export.Handler,
 	workerPoolHandler *workerpools.Handler,
 	varSetHandler *varsets.Handler,
-	admin, member echo.MiddlewareFunc,
+	admin, member, instanceAdmin echo.MiddlewareFunc,
 ) {
 	api.GET("/audit", auditHandler.List)
 	api.GET("/audit/export", auditHandler.Export)
 
-	api.GET("/system/settings", settingsHandler.Get)
-	api.PUT("/system/settings", settingsHandler.Update, admin)
-	api.POST("/system/notifications/test-slack", settingsHandler.TestOrgSlack, admin)
-	api.POST("/system/notifications/test-gotify", settingsHandler.TestOrgGotify, admin)
-	api.POST("/system/notifications/test-ntfy", settingsHandler.TestOrgNtfy, admin)
-	api.POST("/system/notifications/test-discord", settingsHandler.TestOrgDiscord, admin)
-	api.POST("/system/notifications/test-teams", settingsHandler.TestOrgTeams, admin)
+	api.GET("/system/settings", settingsHandler.Get, instanceAdmin)
+	api.PUT("/system/settings", settingsHandler.Update, instanceAdmin)
+	api.POST("/system/notifications/test-slack", settingsHandler.TestOrgSlack, instanceAdmin)
+	api.POST("/system/notifications/test-gotify", settingsHandler.TestOrgGotify, instanceAdmin)
+	api.POST("/system/notifications/test-ntfy", settingsHandler.TestOrgNtfy, instanceAdmin)
+	api.POST("/system/notifications/test-discord", settingsHandler.TestOrgDiscord, instanceAdmin)
+	api.POST("/system/notifications/test-teams", settingsHandler.TestOrgTeams, instanceAdmin)
 
 	api.GET("/stack-templates", tmplHandler.List)
 	api.POST("/stack-templates", tmplHandler.Create, member)

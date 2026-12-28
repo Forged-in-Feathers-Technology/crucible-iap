@@ -30,6 +30,13 @@
 		{ id: 'info',      label: 'Instance info' }
 	];
 	const settingsIds = settingsSections.map((s) => s.id);
+	// Everything except Account and Instance info is shared by all organizations,
+	// so only instance admins can change it.
+	const visibleSections = $derived(
+		auth.isInstanceAdmin
+			? settingsSections
+			: settingsSections.filter((s) => s.id === 'account' || s.id === 'info')
+	);
 
 	// Initialise from URL on first load so bookmarks / shared links land on the
 	// right tab. ?tab=foo with an unknown value falls back to the default.
@@ -98,7 +105,7 @@
 
 	onMount(async () => {
 		system.health().then((h) => (health = h)).catch(() => {});
-		system.settings.get().then((s) => {
+		if (auth.isInstanceAdmin) system.settings.get().then((s) => {
 			runnerSettings = s;
 			runnerForm = {
 				runner_default_image: s.runner_default_image,
@@ -274,7 +281,7 @@
 
 	<!-- Section tabs -->
 	<div class="border-b border-zinc-800 -mx-2 px-2 flex gap-1 overflow-x-auto">
-		{#each settingsSections as s}
+		{#each visibleSections as s}
 			{@const active = settingsSection === s.id}
 			<button type="button"
 				onclick={() => selectSection(s.id)}
@@ -319,7 +326,7 @@
 	{/if}
 
 	<!-- Runner settings -->
-	{#if settingsSection === 'runner' && runnerSettings}
+	{#if settingsSection === 'runner' && runnerSettings && auth.isInstanceAdmin}
 		<div class="bg-zinc-900 border border-zinc-800 rounded-xl">
 			<div class="px-6 py-4 border-b border-zinc-800">
 				<p class="text-xs text-zinc-500 uppercase tracking-widest">Runner</p>
@@ -373,7 +380,7 @@
 	{/if}
 
 	<!-- Retention -->
-	{#if settingsSection === 'retention' && runnerSettings}
+	{#if settingsSection === 'retention' && runnerSettings && auth.isInstanceAdmin}
 		<div class="bg-zinc-900 border border-zinc-800 rounded-xl">
 			<div class="px-6 py-4 border-b border-zinc-800">
 				<p class="text-xs text-zinc-500 uppercase tracking-widest">Retention</p>
@@ -408,7 +415,7 @@
 	{/if}
 
 	<!-- Org OIDC default -->
-	{#if settingsSection === 'oidc' && runnerSettings}
+	{#if settingsSection === 'oidc' && runnerSettings && auth.isInstanceAdmin}
 	<div class="bg-zinc-900 border border-zinc-800 rounded-xl">
 		<div class="px-6 py-4 border-b border-zinc-800">
 			<p class="text-xs text-zinc-500 uppercase tracking-widest">Cloud OIDC default</p>
@@ -564,7 +571,7 @@
 	{/if}
 
 	<!-- IaC security scanning -->
-	{#if settingsSection === 'scanning' && auth.isAdmin}
+	{#if settingsSection === 'scanning' && auth.isInstanceAdmin}
 		<div class="bg-zinc-900 border border-zinc-800 rounded-xl divide-y divide-zinc-700">
 			<div class="px-6 py-4 flex items-start justify-between gap-4">
 				<div>
@@ -613,7 +620,7 @@
 	{/if}
 
 	<!-- Infracost -->
-	{#if settingsSection === 'infracost' && auth.isAdmin}
+	{#if settingsSection === 'infracost' && auth.isInstanceAdmin}
 		<div class="bg-zinc-900 border border-zinc-800 rounded-xl divide-y divide-zinc-700">
 			<div class="px-6 py-4 flex items-start justify-between gap-4">
 				<div>
@@ -658,7 +665,7 @@
 	{/if}
 
 	<!-- AI -->
-	{#if settingsSection === 'ai' && auth.isAdmin}
+	{#if settingsSection === 'ai' && auth.isInstanceAdmin}
 		<div class="bg-zinc-900 border border-zinc-800 rounded-xl divide-y divide-zinc-700">
 			<div class="px-6 py-4 flex items-center justify-between">
 				<div>

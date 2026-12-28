@@ -75,6 +75,7 @@ services:
       LOCAL_AUTH_ENABLED: "${LOCAL_AUTH_ENABLED:-false}"
       LOCAL_AUTH_EMAIL: "${LOCAL_AUTH_EMAIL:-}"
       LOCAL_AUTH_PASSWORD: "${LOCAL_AUTH_PASSWORD:-}"
+      CRUCIBLE_INSTANCE_ADMIN_EMAIL: "${CRUCIBLE_INSTANCE_ADMIN_EMAIL:-}"
       # URL baked into runner jobs so containers reach the API directly,
       # bypassing any external reverse proxy.
       RUNNER_API_URL: "${RUNNER_API_URL:-http://crucible-api:8080}"

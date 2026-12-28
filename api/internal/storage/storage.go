@@ -355,14 +355,37 @@ func planKey(runID string) string     { return "plans/" + runID + ".tfplan" }
 func planJSONKey(runID string) string { return "plans/" + runID + ".json" }
 func logKey(runID string) string      { return "logs/" + runID + ".log" }
 
-func ModuleKey(namespace, name, provider, version string) string {
-	return fmt.Sprintf("registry/%s/%s/%s/%s.tar.gz", namespace, name, provider, version)
+// Registry objects live under the publishing organization's own prefix. Rows
+// written by earlier versions keep their stored storage_key, which is never
+// written again.
+const registryPrefix = "org-registry/"
+
+// ModuleKey builds the object key for a module version published by orgID.
+func ModuleKey(orgID, namespace, name, provider, version string) (string, error) {
+	return registryKey(orgID, "modules", namespace, name, provider, version+".tar.gz")
 }
 
-func ProviderKey(namespace, providerType, version, osName, arch string) string {
+// ProviderKey builds the object key for a provider platform published by orgID.
+func ProviderKey(orgID, namespace, providerType, version, osName, arch string) (string, error) {
 	filename := fmt.Sprintf("terraform-provider-%s_%s_%s_%s.zip", providerType, version, osName, arch)
-	return fmt.Sprintf("registry-providers/%s/%s/%s/%s_%s/%s", namespace, providerType, version, osName, arch, filename)
+	return registryKey(orgID, "providers", namespace, providerType, version, osName+"_"+arch, filename)
 }
+
+// registryKey rejects any segment that could leave the organization's prefix.
+func registryKey(orgID, kind string, segments ...string) (string, error) {
+	if _, err := uuid.Parse(orgID); err != nil || len(orgID) != 36 {
+		return "", ErrInvalidRegistryKey
+	}
+	for _, seg := range segments {
+		if seg == "." || seg == ".." || !cacheSegRE.MatchString(seg) {
+			return "", ErrInvalidRegistryKey
+		}
+	}
+	return registryPrefix + strings.ToLower(orgID) + "/" + kind + "/" + strings.Join(segments, "/"), nil
+}
+
+// ErrInvalidRegistryKey reports coordinates that cannot form an object key.
+var ErrInvalidRegistryKey = errors.New("invalid registry coordinates")
 
 func (c *Client) PutProvider(ctx context.Context, key string, r io.Reader, size int64) error {
 	_, err := c.mc.PutObject(ctx, c.bucketArtifacts, key, r, size,

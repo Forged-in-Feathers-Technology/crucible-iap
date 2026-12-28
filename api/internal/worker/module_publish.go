@@ -63,7 +63,10 @@ func (w *ModulePublishWorker) Work(ctx context.Context, job *river.Job[queue.Mod
 		return fmt.Errorf("repackage module: %w", err)
 	}
 
-	key := storage.ModuleKey(args.Namespace, args.Name, args.Provider, args.Version)
+	key, err := storage.ModuleKey(orgID, args.Namespace, args.Name, args.Provider, args.Version)
+	if err != nil {
+		return fmt.Errorf("module key: %w", err)
+	}
 	if err := w.storage.PutModule(ctx, key, bytes.NewReader(repackaged), int64(len(repackaged))); err != nil {
 		return fmt.Errorf("store module: %w", err)
 	}

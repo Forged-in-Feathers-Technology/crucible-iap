@@ -22,7 +22,7 @@ import (
 
 var (
 	reName    = regexp.MustCompile(`^[a-z0-9][a-z0-9\-]{0,63}$`)
-	reVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+`)
+	reVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
 	reOSArch  = regexp.MustCompile(`^[a-z0-9_]+$`)
 )
 
@@ -148,7 +148,10 @@ func (h *Handler) Publish(c echo.Context) error {
 	sum := sha256.Sum256(data)
 	shasum := hex.EncodeToString(sum[:])
 	filename := fmt.Sprintf("terraform-provider-%s_%s_%s_%s.zip", ptype, version, osName, arch)
-	key := storage.ProviderKey(ns, ptype, version, osName, arch)
+	key, err := storage.ProviderKey(orgID, ns, ptype, version, osName, arch)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
 
 	if err := h.storage.PutProvider(c.Request().Context(), key, bytes.NewReader(data), int64(len(data))); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to store provider")

@@ -23,7 +23,7 @@ import (
 
 var (
 	reName      = regexp.MustCompile(`^[a-z0-9][a-z0-9\-]{0,63}$`)
-	reVersion   = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+`)
+	reVersion   = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
 )
 
 type Handler struct {
@@ -131,7 +131,10 @@ func (h *Handler) Publish(c echo.Context) error {
 	}
 	readme := extractReadme(data)
 
-	key := storage.ModuleKey(namespace, name, provider, version)
+	key, err := storage.ModuleKey(orgID, namespace, name, provider, version)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
 	if err := h.storage.PutModule(c.Request().Context(), key, bytes.NewReader(data), int64(len(data))); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to store module")
 	}

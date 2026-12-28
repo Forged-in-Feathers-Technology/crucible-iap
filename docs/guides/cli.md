@@ -23,7 +23,7 @@ Choose the asset for your platform.
 Download the binary and its checksums in a fresh directory. Set `ASSET` to the filename for your platform.
 
 ```bash
-VERSION=v0.10.4
+VERSION=v0.10.5
 ASSET=crucible_linux_amd64
 BASE="https://github.com/Forged-in-Feathers-Technology/crucible-iap/releases/download/$VERSION"
 curl -fLO "$BASE/$ASSET" && curl -fLO "$BASE/checksums.txt"

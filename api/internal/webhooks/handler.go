@@ -749,7 +749,7 @@ type webhookEvent struct {
 	actor string
 }
 
-var reTagSemver = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+`)
+var reTagSemver = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
 
 func (h *Handler) handleTagPush(
 	ctx context.Context, c echo.Context,

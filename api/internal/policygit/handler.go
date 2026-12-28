@@ -235,11 +235,10 @@ func (h *Handler) ReceiveWebhook(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusNotFound, "source not found")
 	}
 
-	if secret != "" {
-		sig := c.Request().Header.Get("X-Hub-Signature-256")
-		if !verifyHMAC(body, secret, sig) {
-			return echo.NewHTTPError(http.StatusUnauthorized, "invalid signature")
-		}
+	// An empty secret (compliance pack sources) cannot authenticate anything.
+	sig := c.Request().Header.Get("X-Hub-Signature-256")
+	if secret == "" || !verifyHMAC(body, secret, sig) {
+		return echo.NewHTTPError(http.StatusUnauthorized, "invalid signature")
 	}
 
 	if err := h.queue.EnqueuePolicySync(c.Request().Context(), queue.PolicySyncArgs{

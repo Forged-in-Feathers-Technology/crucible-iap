@@ -531,7 +531,7 @@ Webhook setup: Repository → **Settings** → **Webhooks** → **Add webhook**
 - Active: enabled
 - Triggers: **Repository push**, **Pull request created**, **Pull request updated**, **Pull request fulfilled**
 
-Bitbucket signs payloads with `X-Hub-Signature` (HMAC-SHA256) — the same format as GitHub. Set the webhook secret in the stack settings.
+Bitbucket signs payloads with `X-Hub-Signature` (HMAC-SHA256) — the same format as GitHub. Enter the stack's webhook secret in the **Secret** field of the Bitbucket webhook. Deliveries without a valid signature are rejected.
 
 ### Azure DevOps
 

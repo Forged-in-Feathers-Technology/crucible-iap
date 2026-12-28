@@ -821,7 +821,7 @@ func parseAndVerify(r *http.Request, body []byte, secret string) (*webhookEvent,
 		}
 		return parseGitLab(r.Header.Get("X-Gitlab-Event"), body)
 	}
-	// Bitbucket Cloud: X-Event-Key + optional X-Hub-Signature (sha256=…)
+	// Bitbucket Cloud: X-Event-Key + X-Hub-Signature (sha256=…)
 	if eventKey := r.Header.Get("X-Event-Key"); eventKey != "" {
 		return verifyBitbucket(r, body, eventKey, secret)
 	}
@@ -833,10 +833,9 @@ func parseAndVerify(r *http.Request, body []byte, secret string) (*webhookEvent,
 }
 
 func verifyBitbucket(r *http.Request, body []byte, eventKey, secret string) (*webhookEvent, error) {
-	if sig := r.Header.Get("X-Hub-Signature"); sig != "" {
-		if !verifyGitHubSig(body, secret, sig) {
-			return nil, fmt.Errorf("invalid Bitbucket signature")
-		}
+	// Required: the sender picks this path by setting X-Event-Key.
+	if !verifyGitHubSig(body, secret, r.Header.Get("X-Hub-Signature")) {
+		return nil, fmt.Errorf("invalid Bitbucket signature")
 	}
 	return parseBitbucket(eventKey, body)
 }

@@ -212,34 +212,23 @@ func (h *Handler) Callback(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusUnauthorized, "invalid id_token")
 	}
 
-	var idClaims struct {
-		Email   string   `json:"email"`
-		Name    string   `json:"name"`
-		Picture string   `json:"picture"`
-		Groups  []string `json:"groups"`
-	}
-	if err := idToken.Claims(&idClaims); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to parse claims")
-	}
-
-	userID, orgID, err := h.upsertUser(c.Request().Context(), idClaims.Email, idClaims.Name, idClaims.Picture)
+	id, err := h.signIn(c.Request().Context(), idToken)
 	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to provision user")
+		return err
 	}
-	applyGroupMappings(c.Request().Context(), h.pool, userID, idClaims.Groups)
 
-	accessToken, err := h.issueAccessToken(c.Request().Context(), userID, orgID, idClaims.Email, idClaims.Name)
+	accessToken, err := h.issueAccessToken(c.Request().Context(), id.userID, id.orgID, id.email, id.name)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to issue token")
 	}
 
-	refreshToken, err := h.issueRefreshToken(userID)
+	refreshToken, err := h.issueRefreshToken(id.userID)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to issue refresh token")
 	}
 
 	h.setRefreshCookie(c, refreshToken)
-	h.setGrafanaCookie(c, userID)
+	h.setGrafanaCookie(c, id.userID)
 
 	// Redirect the browser to the UI callback page with access token only.
 	// The refresh token is delivered via httpOnly cookie set above.
@@ -719,57 +708,6 @@ func (h *Handler) upsertUser(ctx context.Context, email, name, avatarURL string)
 	}
 
 	return userID, orgID, tx.Commit(ctx)
-}
-
-// applyGroupMappings looks up org_sso_group_maps for each group in the IdP
-// groups claim and upserts organization_members with the highest mapped role per
-// org. Failures are logged and silently ignored so they never block login.
-func applyGroupMappings(ctx context.Context, pool *pgxpool.Pool, userID string, groups []string) {
-	if len(groups) == 0 {
-		return
-	}
-	rows, err := pool.Query(ctx, `
-		SELECT org_id, role FROM org_sso_group_maps WHERE group_claim = ANY($1)
-	`, groups)
-	if err != nil {
-		slog.Warn("sso group mapping query failed", "err", err)
-		return
-	}
-	defer rows.Close()
-
-	bestRole := map[string]string{} // org_id → highest role
-	for rows.Next() {
-		var orgID, role string
-		if err := rows.Scan(&orgID, &role); err != nil {
-			continue
-		}
-		if existing, ok := bestRole[orgID]; !ok || roleRank(role) > roleRank(existing) {
-			bestRole[orgID] = role
-		}
-	}
-	rows.Close()
-
-	for orgID, role := range bestRole {
-		if _, err := pool.Exec(ctx, `
-			INSERT INTO organization_members (org_id, user_id, role)
-			VALUES ($1, $2, $3)
-			ON CONFLICT (org_id, user_id) DO UPDATE SET role = EXCLUDED.role
-		`, orgID, userID, role); err != nil {
-			slog.Warn("sso group mapping upsert failed", "org_id", orgID, "err", err)
-		}
-	}
-}
-
-func roleRank(role string) int {
-	switch role {
-	case "admin":
-		return 3
-	case "member":
-		return 2
-	case "viewer":
-		return 1
-	}
-	return 0
 }
 
 func randomString(n int) (string, error) {

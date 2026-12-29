@@ -101,6 +101,19 @@ OIDC_REDIRECT_URL=https://crucible.example.com/auth/callback
 
 Both can be enabled simultaneously.
 
+### OIDC account linking
+
+Crucible identifies an OIDC user by email address the first time, then remembers the provider's subject identifier and uses that from then on.
+
+- A sign-in with no email, or with `email_verified: false`, is refused. authentik 2025.10 and later sends `false` by default: either [adjust its `email` scope mapping](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/verify-email-address/) so verified users are reported as such, or set `OIDC_ALLOW_UNVERIFIED_EMAIL=true`. Only do the latter if users cannot change their own email address at the provider.
+- A different subject presenting the email of an already linked account is refused. If the subject changed for a legitimate reason (the account was recreated at the provider, or the provider issues per-client subjects and you changed the client ID), clear the link and have the user sign in again:
+
+  ```sql
+  UPDATE users SET oidc_issuer = NULL, oidc_subject = NULL WHERE email = 'user@example.com';
+  ```
+
+  Changing `OIDC_ISSUER_URL` re-links accounts automatically by email.
+
 ### SSO group → role mapping
 
 When OIDC is configured, Crucible reads the `groups` claim from the ID token on every login and automatically provisions org membership based on pre-configured group maps.
@@ -111,7 +124,10 @@ When OIDC is configured, Crucible reads the `groups` claim from the ID token on 
 2. In **Settings → Organization → SSO Group Mapping** (admin-only), add one or more `group claim → role` entries.
 3. On each login Crucible matches the user's token groups against all orgs' maps. For each matching org the user receives the highest mapped role. If a user matches `platform-team → admin` and `everyone → viewer` in the same org, they get `admin`.
 4. Mappings are **authoritative on every login** — if a group map is later changed or removed, the next login re-evaluates and can downgrade a previously elevated role.
-5. Manual invites and direct role edits continue to work. Invited users who are also covered by a group map will have their role updated by the map on next login.
+5. A membership granted or matched by a group map is removed at the next sign-in once no map matches it, because the user left the group, the map was deleted, or the provider stopped sending the `groups` claim.
+6. Manual invites and direct role edits continue to work for memberships no map has matched. A membership that a map does match is managed by the map from then on.
+
+Removal takes effect when the user next signs in through the provider; to cut access immediately, also remove the member in Crucible. Memberships whose group was removed **before** upgrading to this version are not recognised as SSO-granted, so review your member lists once after upgrading.
 
 **Authentik example** — send groups in the ID token:
 
@@ -193,6 +209,7 @@ Check the result after any proxy change: log in from another machine and confirm
 | `OIDC_CLIENT_ID` | if OIDC | — | OIDC client ID |
 | `OIDC_CLIENT_SECRET` | if OIDC | — | OIDC client secret |
 | `OIDC_REDIRECT_URL` | if OIDC | — | Callback URL (`/auth/callback`) |
+| `OIDC_ALLOW_UNVERIFIED_EMAIL` | no | `false` | Accept sign-ins the provider marks `email_verified: false` |
 | `RUNNER_MAX_CONCURRENT` | no | `5` | Max parallel job containers |
 | `RUNNER_JOB_TIMEOUT_MINUTES` | no | `60` | Per-job hard timeout |
 | `RUNNER_MEMORY_LIMIT` | no | `2g` | Memory cap per runner container |

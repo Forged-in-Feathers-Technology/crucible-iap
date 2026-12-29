@@ -257,7 +257,7 @@ func (h *Handler) AddOrgMember(c echo.Context) error {
 	if _, err := h.pool.Exec(c.Request().Context(), `
 		INSERT INTO organization_members (org_id, user_id, role)
 		VALUES ($1, $2, $3)
-		ON CONFLICT (org_id, user_id) DO UPDATE SET role = EXCLUDED.role
+		ON CONFLICT (org_id, user_id) DO UPDATE SET role = EXCLUDED.role, sso_managed = false
 	`, orgID, userID, req.Role); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}

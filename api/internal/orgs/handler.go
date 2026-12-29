@@ -271,6 +271,8 @@ func (h *Handler) GetInvite(c echo.Context) error {
 		FROM org_invites i
 		JOIN organizations o ON o.id = i.org_id
 		WHERE i.token_hash = $1 AND i.accepted_at IS NULL AND i.expires_at > now()
+		  AND EXISTS (SELECT 1 FROM organization_members m
+		              WHERE m.org_id = i.org_id AND m.user_id = i.invited_by AND m.role = 'admin')
 	`, hash).Scan(&inv.OrgName, &inv.Email, &inv.Role)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "invite not found or expired")
@@ -284,6 +286,9 @@ func (h *Handler) GetInvite(c echo.Context) error {
 }
 
 // AcceptInvite adds the authenticated user to the org and marks the invite used.
+// An invite is only as good as its creator: they must still be an org admin.
+// sso_managed is left as it is, so an invite cannot shield a membership from
+// removal by group mapping.
 func (h *Handler) AcceptInvite(c echo.Context) error {
 	raw := c.Param("token")
 	hash := hashToken(raw)
@@ -299,6 +304,8 @@ func (h *Handler) AcceptInvite(c echo.Context) error {
 	if err := tx.QueryRow(c.Request().Context(), `
 		UPDATE org_invites SET accepted_at = now()
 		WHERE token_hash = $1 AND accepted_at IS NULL AND expires_at > now()
+		  AND EXISTS (SELECT 1 FROM organization_members m
+		              WHERE m.org_id = org_invites.org_id AND m.user_id = org_invites.invited_by AND m.role = 'admin')
 		RETURNING org_id, role
 	`, hash).Scan(&orgID, &role); err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "invite not found or already used")

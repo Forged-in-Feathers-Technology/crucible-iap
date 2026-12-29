@@ -84,15 +84,15 @@ The runner container communicates back to the API using a short-lived JWT. It ca
 Every image Crucible publishes is signed with [cosign](https://docs.sigstore.dev/cosign/overview/) (keyless, through GitHub Actions) and carries a CycloneDX SBOM attestation: `crucible-iap-api`, `crucible-iap-ui`, `crucible-iap-runner` and `crucible-agent` at `ghcr.io/forged-in-feathers-technology`. One command checks all four:
 
 ```bash
-scripts/verify-images.sh 0.10.5     # a release (the tag without its leading v)
+scripts/verify-images.sh 0.10.6     # a release (the tag without its leading v)
 scripts/verify-images.sh edge       # the images built from main
 ```
 
 Run it from a checkout, or fetch the script from the release tag first:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/Forged-in-Feathers-Technology/crucible-iap/v0.10.5/scripts/verify-images.sh
-bash verify-images.sh 0.10.5
+curl -fLO https://raw.githubusercontent.com/Forged-in-Feathers-Technology/crucible-iap/v0.10.6/scripts/verify-images.sh
+bash verify-images.sh 0.10.6
 ```
 
 It needs **cosign 2.6.3 or newer**. Images are signed with cosign 3, which stores the signature as a sigstore bundle. Older clients do not look there and print `no signatures found` for a signed image, which looks the same as an unsigned one, so the script refuses to run with an older cosign.
@@ -103,14 +103,14 @@ To check one image by hand:
 
 ```bash
 cosign verify \
-  --certificate-identity https://github.com/Forged-in-Feathers-Technology/crucible-iap/.github/workflows/ci.yml@refs/tags/v0.10.5 \
+  --certificate-identity https://github.com/Forged-in-Feathers-Technology/crucible-iap/.github/workflows/ci.yml@refs/tags/v0.10.6 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  ghcr.io/forged-in-feathers-technology/crucible-iap-api:0.10.5
+  ghcr.io/forged-in-feathers-technology/crucible-iap-api:0.10.6
 
 cosign verify-attestation --type cyclonedx \
-  --certificate-identity https://github.com/Forged-in-Feathers-Technology/crucible-iap/.github/workflows/ci.yml@refs/tags/v0.10.5 \
+  --certificate-identity https://github.com/Forged-in-Feathers-Technology/crucible-iap/.github/workflows/ci.yml@refs/tags/v0.10.6 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  ghcr.io/forged-in-feathers-technology/crucible-iap-api:0.10.5
+  ghcr.io/forged-in-feathers-technology/crucible-iap-api:0.10.6
 ```
 
 **SBOMs.** From v0.10.0 each GitHub Release also carries the four SBOMs as assets: `crucible-iap-api-sbom.cdx.json`, `crucible-iap-ui-sbom.cdx.json`, `crucible-iap-runner-sbom.cdx.json` and `crucible-agent-sbom.cdx.json`.

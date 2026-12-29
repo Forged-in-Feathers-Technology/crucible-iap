@@ -49,6 +49,8 @@ type Config struct {
 	OIDCClientID     string `mapstructure:"OIDC_CLIENT_ID"`
 	OIDCClientSecret string `mapstructure:"OIDC_CLIENT_SECRET"`
 	OIDCRedirectURL  string `mapstructure:"OIDC_REDIRECT_URL"`
+	// Accept sign-ins whose email_verified claim is false. Only safe when users cannot set their own email at the provider.
+	OIDCAllowUnverifiedEmail bool `mapstructure:"OIDC_ALLOW_UNVERIFIED_EMAIL"`
 
 	// Local auth (simple email/password, for deployments without an IdP)
 	LocalAuthEnabled  bool   `mapstructure:"LOCAL_AUTH_ENABLED"`
@@ -106,6 +108,7 @@ func Load() (*Config, error) {
 	v.SetDefault("OIDC_CLIENT_ID", "")
 	v.SetDefault("OIDC_CLIENT_SECRET", "")
 	v.SetDefault("OIDC_REDIRECT_URL", "")
+	v.SetDefault("OIDC_ALLOW_UNVERIFIED_EMAIL", false)
 
 	// Local auth
 	v.SetDefault("LOCAL_AUTH_ENABLED", false)

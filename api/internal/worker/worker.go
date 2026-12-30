@@ -200,6 +200,13 @@ func (w *RunWorker) workClaimed(ctx context.Context, orgID, runType string, args
 	extraEnv = append(extraEnv, args.VarOverrides...)
 	sources = append(sources, pulumistate.EnvSource{Env: args.VarOverrides})
 
+	// Appended last so that no stack variable can unpin a pull request run.
+	pin, err := runs.PinnedCommitEnv(ctx, w.pool, args.RunID)
+	if err != nil {
+		return w.refuse(ctx, log, orgID, args.RunID, fmt.Errorf("load pinned commit: %w", err))
+	}
+	extraEnv = append(extraEnv, pin...)
+
 	jobToken, managed, err := w.dispatch(ctx, args, runType, timeoutMins, sources)
 	if err != nil {
 		return w.refuse(ctx, log, orgID, args.RunID, err)

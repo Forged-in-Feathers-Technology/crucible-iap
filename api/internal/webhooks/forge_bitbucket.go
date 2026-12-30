@@ -32,7 +32,15 @@ type bbPR struct {
 			Commit struct {
 				Hash string `json:"hash"`
 			} `json:"commit"`
+			Repository struct {
+				FullName string `json:"full_name"`
+			} `json:"repository"`
 		} `json:"source"`
+		Destination struct {
+			Repository struct {
+				FullName string `json:"full_name"`
+			} `json:"repository"`
+		} `json:"destination"`
 		Links struct {
 			HTML struct {
 				Href string `json:"href"`
@@ -81,6 +89,7 @@ func parseBitbucket(eventKey string, body []byte) (*webhookEvent, error) {
 			commitMessage: e.PullRequest.Title,
 			prNumber:      e.PullRequest.ID,
 			prURL:         e.PullRequest.Links.HTML.Href,
+			fromFork:      isFork(e.PullRequest.Source.Repository.FullName, e.PullRequest.Destination.Repository.FullName),
 		}, nil
 
 	case "pullrequest:fulfilled", "pullrequest:rejected":

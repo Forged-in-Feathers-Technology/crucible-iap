@@ -122,7 +122,7 @@ func contract(n string) map[string]string { return map[string]string{RunnerContr
 func prepare(t *testing.T, r *Runner, img string, isDefault bool) (string, error) {
 	t.Helper()
 	var buf bytes.Buffer
-	err := r.prepareImage(context.Background(), img, isDefault, false, &buf)
+	err := r.prepareImage(context.Background(), img, isDefault, 0, &buf)
 	return buf.String(), err
 }
 
@@ -286,7 +286,7 @@ func TestPrepareImage_ConcurrentRunsPullOnce(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			var buf bytes.Buffer
-			if err := r.prepareImage(context.Background(), testTag, true, false, &buf); err != nil {
+			if err := r.prepareImage(context.Background(), testTag, true, 0, &buf); err != nil {
 				t.Errorf("prepareImage: %v", err)
 			}
 		}()
@@ -324,7 +324,7 @@ func TestStartupRefresh_RunDuringStartupPullWaits(t *testing.T) {
 	runErr := make(chan error, 1)
 	go func() {
 		var buf bytes.Buffer
-		runErr <- r.prepareImage(context.Background(), testTag, true, false, &buf)
+		runErr <- r.prepareImage(context.Background(), testTag, true, 0, &buf)
 	}()
 	select {
 	case err := <-runErr:
@@ -461,5 +461,15 @@ func TestPrepareImage_RealDockerUpgrade(t *testing.T) {
 	}
 	if n, ok := contractOf(info); !ok || n != 2 {
 		t.Fatalf("contract after refresh = %d (ok=%v), want 2", n, ok)
+	}
+}
+
+func TestRequiredContract_PinnedCommit(t *testing.T) {
+	spec := JobSpec{ManagedPulumi: true, ExtraEnv: []string{"CRUCIBLE_COMMIT_SHA=abc1234"}}
+	if got := requiredContract(spec); got != PinnedCommitContract {
+		t.Fatalf("pinned run requires %d, want %d", got, PinnedCommitContract)
+	}
+	if got := requiredContract(JobSpec{}); got != 0 {
+		t.Fatalf("plain run requires %d, want 0", got)
 	}
 }

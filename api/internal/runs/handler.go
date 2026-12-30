@@ -505,20 +505,24 @@ func (h *Handler) Confirm(c echo.Context) error {
 	return c.NoContent(http.StatusNoContent)
 }
 
-// Approve transitions a pending_approval run to unconfirmed (or enqueues apply if auto-apply).
+// Approve releases a held pull request run, or transitions a pending_approval run to unconfirmed (or enqueues apply if auto-apply).
 // Requires approver or admin stack role.
 // POST /api/v1/runs/:id/approve
 func (h *Handler) Approve(c echo.Context) error {
 	id := c.Param("id")
 	userID, _ := c.Get("userID").(string)
-	orgID := c.Get("orgID").(string)
 	ctx := c.Request().Context()
 
-	if saRole, ok := c.Get("saRole").(string); !ok || saRole == "" {
-		role, err := access.StackRoleForRun(ctx, h.pool, id, userID, orgID)
-		if err != nil || role == "" || role == "viewer" {
-			return echo.NewHTTPError(http.StatusForbidden, "insufficient permissions for this stack")
-		}
+	if err := h.requireRunWriteAccess(c, id); err != nil {
+		return err
+	}
+
+	// A held pull request run is released here, outside any approval chain:
+	// chains gate applying a reviewed plan, this gates running the code at all.
+	var held bool
+	_ = h.pool.QueryRow(ctx, `SELECT status = 'awaiting_approval' FROM runs WHERE id = $1`, id).Scan(&held)
+	if held {
+		return h.releaseHeld(c, id)
 	}
 
 	// Resolve the stack to check for a configured approval chain. When set,
@@ -660,7 +664,7 @@ func (h *Handler) Discard(c echo.Context) error {
 	}
 
 	tag, err := h.pool.Exec(c.Request().Context(), `
-		UPDATE runs SET status = 'discarded' WHERE id = $1 AND status = 'unconfirmed'
+		UPDATE runs SET status = 'discarded' WHERE id = $1 AND status IN ('unconfirmed', 'awaiting_approval')
 	`, id)
 	if err != nil || tag.RowsAffected() == 0 {
 		return echo.NewHTTPError(http.StatusConflict, "run cannot be discarded in its current state")
@@ -686,7 +690,7 @@ func (h *Handler) Cancel(c echo.Context) error {
 
 	tag, err := h.pool.Exec(c.Request().Context(), `
 		UPDATE runs SET status = 'canceled'
-		WHERE id = $1 AND status IN ('queued','preparing','planning','unconfirmed','pending_approval','applying')
+		WHERE id = $1 AND status IN ('queued','awaiting_approval','preparing','planning','unconfirmed','pending_approval','applying')
 	`, id)
 	if err != nil || tag.RowsAffected() == 0 {
 		return echo.NewHTTPError(http.StatusConflict, "run cannot be canceled in its current state")

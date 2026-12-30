@@ -166,6 +166,7 @@ type Stack struct {
 	PreApplyHook        *string    `json:"pre_apply_hook,omitempty"`
 	PostApplyHook        *string    `json:"post_apply_hook,omitempty"`
 	MaxConcurrentRuns    *int       `json:"max_concurrent_runs,omitempty"`
+	PRRunMode            string     `json:"pr_run_mode,omitempty"` // off | approval | auto
 	PRPreviewEnabled     bool       `json:"pr_preview_enabled"`
 	PRPreviewTemplateID  *string    `json:"pr_preview_template_id,omitempty"`
 	IsPreview            bool       `json:"is_preview"`
@@ -527,7 +528,7 @@ func (h *Handler) Get(c echo.Context) error {
 		       COALESCE(s.plan_schedule,''), COALESCE(s.apply_schedule,''), COALESCE(s.destroy_schedule,''),
 		       s.plan_next_run_at, s.apply_next_run_at, s.destroy_next_run_at,
 		       s.max_concurrent_runs,
-		       s.pr_preview_enabled, s.pr_preview_template_id,
+		       s.pr_preview_enabled, s.pr_preview_template_id, s.pr_run_mode,
 		       s.is_preview, s.preview_source_stack_id, s.preview_pr_number, s.preview_pr_url, s.preview_branch,
 		       s.worker_pool_id, wp.name,
 		       s.github_installation_uuid, s.project_id,
@@ -561,7 +562,7 @@ func (h *Handler) Get(c echo.Context) error {
 		&s.PlanSchedule, &s.ApplySchedule, &s.DestroySchedule,
 		&s.PlanNextRunAt, &s.ApplyNextRunAt, &s.DestroyNextRunAt,
 		&s.MaxConcurrentRuns,
-		&s.PRPreviewEnabled, &s.PRPreviewTemplateID,
+		&s.PRPreviewEnabled, &s.PRPreviewTemplateID, &s.PRRunMode,
 		&s.IsPreview, &s.PreviewSourceStackID, &s.PreviewPRNumber, &s.PreviewPRURL, &s.PreviewBranch,
 		&s.WorkerPoolID, &s.WorkerPoolName,
 		&s.GitHubInstallationUUID, &s.ProjectID,
@@ -617,6 +618,7 @@ type updateStackReq struct {
 	PreApplyHook       *string `json:"pre_apply_hook"`
 	PostApplyHook      *string `json:"post_apply_hook"`
 	MaxConcurrentRuns   *int    `json:"max_concurrent_runs"`
+	PRRunMode           *string `json:"pr_run_mode"`
 	PRPreviewEnabled    *bool   `json:"pr_preview_enabled"`
 	PRPreviewTemplateID *string `json:"pr_preview_template_id"` // empty string clears
 	WorkerPoolID        *string `json:"worker_pool_id"`         // empty string clears
@@ -870,6 +872,9 @@ func (r *updateStackReq) addPlanAlertSets(add func(string, any)) {
 }
 
 func (r *updateStackReq) addPRPreviewSets(add func(string, any)) {
+	if r.PRRunMode != nil {
+		add("pr_run_mode", *r.PRRunMode)
+	}
 	if r.PRPreviewEnabled != nil {
 		add("pr_preview_enabled", *r.PRPreviewEnabled)
 	}
@@ -889,6 +894,10 @@ func (h *Handler) Update(c echo.Context) error {
 	var req updateStackReq
 	if err := c.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
+
+	if err := h.checkPRRunMode(c, id, orgID, req.PRRunMode); err != nil {
+		return err
 	}
 
 	// Validate that any github_installation_uuid being set belongs to this org's app.
@@ -942,7 +951,7 @@ func (h *Handler) Update(c echo.Context) error {
 		          COALESCE(plan_schedule,''), COALESCE(apply_schedule,''), COALESCE(destroy_schedule,''),
 		          plan_next_run_at, apply_next_run_at, destroy_next_run_at,
 		          max_concurrent_runs,
-		          pr_preview_enabled, pr_preview_template_id, project_id
+		          pr_preview_enabled, pr_preview_template_id, project_id, pr_run_mode
 	`, strings.Join(sets, ", "))
 
 	var s Stack
@@ -955,7 +964,7 @@ func (h *Handler) Update(c echo.Context) error {
 			&s.PlanSchedule, &s.ApplySchedule, &s.DestroySchedule,
 			&s.PlanNextRunAt, &s.ApplyNextRunAt, &s.DestroyNextRunAt,
 			&s.MaxConcurrentRuns,
-			&s.PRPreviewEnabled, &s.PRPreviewTemplateID, &s.ProjectID); err != nil {
+			&s.PRPreviewEnabled, &s.PRPreviewTemplateID, &s.ProjectID, &s.PRRunMode); err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "stack not found")
 	}
 	h.annotateStack(c.Request().Context(), &s)

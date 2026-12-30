@@ -338,7 +338,7 @@ func (r *Runner) ExecuteConfirmed(ctx context.Context, spec JobSpec, logWriter i
 		r.cfg.RunnerNetwork,
 	)
 	// Pull a missing or stale mutable image and enforce the runner contract.
-	if err := r.prepareImage(ctx, image, spec.RunnerImage == "", spec.ManagedPulumi, logWriter); err != nil {
+	if err := r.prepareImage(ctx, image, spec.RunnerImage == "", requiredContract(spec), logWriter); err != nil {
 		logline(logWriter, "ERROR: %v", err)
 		return true, fmt.Errorf("prepare image: %w", err)
 	}

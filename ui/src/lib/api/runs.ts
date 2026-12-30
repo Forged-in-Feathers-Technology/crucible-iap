@@ -8,6 +8,7 @@ export interface Run {
 	stack_name?: string;
 	status:
 		| 'queued'
+		| 'awaiting_approval'
 		| 'preparing'
 		| 'planning'
 		| 'unconfirmed'

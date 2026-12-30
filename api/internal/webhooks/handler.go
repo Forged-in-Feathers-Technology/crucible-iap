@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -147,6 +148,8 @@ func (h *Handler) dispatchEvent(
 		moduleName                *string
 		moduleProvider            *string
 		workerPoolID              *string
+		prMode                    string
+		isPreview                 bool
 		triggerPaths              []string
 		skipCommitMessagePatterns []string
 		skipActors                []string
@@ -156,12 +159,12 @@ func (h *Handler) dispatchEvent(
 		       tool, COALESCE(tool_version,''), repo_url, project_root, runner_image,
 		       module_namespace, module_name, module_provider,
 		       worker_pool_id, trigger_paths,
-		       skip_commit_message_patterns, skip_actors
+		       skip_commit_message_patterns, skip_actors, pr_run_mode, is_preview
 		FROM stacks WHERE id = $1
 	`, stackID).Scan(&orgID, &repoBranch, &isDisabled,
 		&tool, &toolVersion, &repoURL, &projectRoot, &runnerImage,
 		&moduleNamespace, &moduleName, &moduleProvider, &workerPoolID, &triggerPaths,
-		&skipCommitMessagePatterns, &skipActors)
+		&skipCommitMessagePatterns, &skipActors, &prMode, &isPreview)
 	if err != nil {
 		return echo.ErrNotFound
 	}
@@ -169,6 +172,11 @@ func (h *Handler) dispatchEvent(
 	if isDisabled {
 		h.recordDelivery(orgID, stackID, forge, eventType, deliveryID, payload, "skipped", "stack_disabled", nil)
 		return c.JSON(http.StatusOK, map[string]string{"status": "stack disabled"})
+	}
+
+	if reason := prSkipReason(isPreview, prMode, event); reason != "" {
+		h.recordDelivery(orgID, stackID, forge, eventType, deliveryID, payload, "skipped", reason, nil)
+		return c.JSON(http.StatusOK, map[string]string{"status": "ignored", "reason": reason})
 	}
 
 	// Tag pushes: route to module auto-publish if the stack is configured for it.
@@ -213,44 +221,29 @@ func (h *Handler) dispatchEvent(
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
 
-	img := ""
-	if runnerImage != nil {
-		img = *runnerImage
-	}
-
-	var runID string
-	err = h.pool.QueryRow(ctx, `
-		INSERT INTO runs (stack_id, worker_pool_id, status, type, trigger, commit_sha, commit_message, branch, pr_number, pr_url)
-		VALUES ($1, $2, 'queued', $3::run_type, $4::run_trigger, $5, $6, $7, $8, $9)
-		RETURNING id
-	`, stackID, workerPoolID, event.runType, event.trigger,
-		emptyToNil(event.commitSHA), emptyToNil(event.commitMessage), emptyToNil(event.branch),
-		intToNil(event.prNumber), emptyToNil(event.prURL),
-	).Scan(&runID)
-	if err != nil {
-		return fmt.Errorf("insert run: %w", err)
-	}
-
 	apiURL := runnerAPIURL(c)
-	if err := h.maybeEnqueueRun(ctx, workerPoolID, queue.RunJobArgs{
-		RunID:       runID,
+	held := event.runType == "proposed" && prMode != "auto"
+	runID, err := h.createEventRun(ctx, event, held, workerPoolID, queue.RunJobArgs{
 		StackID:     stackID,
 		Tool:        tool,
 		ToolVersion: toolVersion,
-		RunnerImage: img,
+		RunnerImage: derefString(runnerImage),
 		RepoURL:     repoURL,
 		RepoBranch:  runBranch(event, repoBranch),
 		ProjectRoot: projectRoot,
 		RunType:     event.runType,
 		APIURL:      apiURL,
-	}); err != nil {
+	})
+	if errors.Is(err, errEnqueue) {
 		h.recordDelivery(orgID, stackID, forge, eventType, deliveryID, payload, "skipped", "enqueue_failed", nil)
-		return fmt.Errorf("enqueue run: %w", err)
+	}
+	if err != nil {
+		return err
 	}
 
 	h.recordDelivery(orgID, stackID, forge, eventType, deliveryID, payload, "triggered", "", &runID)
 
-	go func() { _ = h.maybeSpawnPreview(context.Background(), orgID, stackID, event, apiURL) }()
+	go func() { _ = h.maybeSpawnPreview(context.Background(), orgID, stackID, event, apiURL, held) }()
 
 	ctxJSON, _ := json.Marshal(map[string]any{
 		"trigger": event.trigger,
@@ -367,11 +360,16 @@ func (h *Handler) Redeliver(c echo.Context) error {
 		repoBranch  string
 		projectRoot string
 		isDisabled  bool
+		prMode      string
+		isPreview   bool
+		workerPool  *string
 	)
 	err := h.pool.QueryRow(ctx, `
-		SELECT tool, COALESCE(tool_version,''), runner_image, repo_url, repo_branch, project_root, is_disabled
+		SELECT tool, COALESCE(tool_version,''), runner_image, repo_url, repo_branch, project_root, is_disabled,
+		       pr_run_mode, is_preview, worker_pool_id
 		FROM stacks WHERE id = $1 AND org_id = $2
-	`, stackID, orgID).Scan(&tool, &toolVersion, &runnerImage, &repoURL, &repoBranch, &projectRoot, &isDisabled)
+	`, stackID, orgID).Scan(&tool, &toolVersion, &runnerImage, &repoURL, &repoBranch, &projectRoot, &isDisabled,
+		&prMode, &isPreview, &workerPool)
 	if err != nil {
 		return echo.ErrNotFound
 	}
@@ -392,24 +390,12 @@ func (h *Handler) Redeliver(c echo.Context) error {
 		return echo.ErrNotFound
 	}
 
-	var event *webhookEvent
-	switch forge {
-	case "github", "gitea", "gogs":
-		event, err = parseGitHub(eventType, rawPayload)
-	case "gitlab":
-		event, err = parseGitLab(eventType, rawPayload)
-	case "bitbucket":
-		event, err = parseBitbucket(eventType, rawPayload)
-	case "azure_devops":
-		event, err = parseAzureDevOps(rawPayload)
-	default:
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "unsupported forge")
-	}
+	event, err := parseStoredEvent(forge, eventType, rawPayload)
 	if err != nil {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "cannot parse original payload")
+		return err
 	}
-	if event == nil {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "original event type cannot trigger a run")
+	if reason := prSkipReason(isPreview, prMode, event); reason != "" {
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, "this event cannot start a run: "+reason)
 	}
 
 	if err := quotas.CheckConcurrentQuota(ctx, h.pool, orgID); err != nil {
@@ -420,38 +406,20 @@ func (h *Handler) Redeliver(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
 
-	img := ""
-	if runnerImage != nil {
-		img = *runnerImage
-	}
-
-	var runID string
-	err = h.pool.QueryRow(ctx, `
-		INSERT INTO runs (stack_id, status, type, trigger, commit_sha, commit_message, branch, pr_number, pr_url)
-		VALUES ($1, 'queued', $2::run_type, $3::run_trigger, $4, $5, $6, $7, $8)
-		RETURNING id
-	`, stackID, event.runType, event.trigger,
-		emptyToNil(event.commitSHA), emptyToNil(event.commitMessage), emptyToNil(event.branch),
-		intToNil(event.prNumber), emptyToNil(event.prURL),
-	).Scan(&runID)
-	if err != nil {
-		return fmt.Errorf("insert run: %w", err)
-	}
-
-	apiURL := runnerAPIURL(c)
-	if _, err := h.q.EnqueueRun(ctx, queue.RunJobArgs{
-		RunID:       runID,
+	held := event.runType == "proposed" && prMode != "auto"
+	runID, err := h.createEventRun(ctx, event, held, workerPool, queue.RunJobArgs{
 		StackID:     stackID,
 		Tool:        tool,
 		ToolVersion: toolVersion,
-		RunnerImage: img,
+		RunnerImage: derefString(runnerImage),
 		RepoURL:     repoURL,
 		RepoBranch:  runBranch(event, repoBranch),
 		ProjectRoot: projectRoot,
 		RunType:     event.runType,
-		APIURL:      apiURL,
-	}); err != nil {
-		return fmt.Errorf("enqueue run: %w", err)
+		APIURL:      runnerAPIURL(c),
+	})
+	if err != nil {
+		return err
 	}
 
 	h.recordDelivery(orgID, stackID, forge, eventType, "redeliver:"+deliveryID, rawPayload, "triggered", "", &runID)
@@ -484,6 +452,8 @@ func (h *Handler) RotateSecret(c echo.Context) error {
 // handlePRClose queues a destroy run on the preview stack for this PR (if one
 // exists) and marks it for deletion after the destroy succeeds.
 func (h *Handler) handlePRClose(ctx context.Context, c echo.Context, orgID, stackID, forge, eventType, deliveryID string, payload json.RawMessage, event *webhookEvent) error {
+	h.discardHeld(ctx, stackID, event.prNumber)
+
 	var previewStackID string
 	err := h.pool.QueryRow(ctx, `
 		SELECT id FROM stacks
@@ -505,21 +475,41 @@ func (h *Handler) handlePRClose(ctx context.Context, c echo.Context, orgID, stac
 		return fmt.Errorf("load preview stack: %w", err)
 	}
 
+	commit, started, err := h.previewDestroy(ctx, previewStackID)
+	if err != nil {
+		return fmt.Errorf("load preview history: %w", err)
+	}
+	if !started {
+		if _, err := h.pool.Exec(ctx, `DELETE FROM stacks WHERE id = $1`, previewStackID); err != nil {
+			return fmt.Errorf("remove unused preview stack: %w", err)
+		}
+		h.recordDelivery(orgID, stackID, forge, eventType, deliveryID, payload, "skipped", "preview_never_ran", nil)
+		return c.JSON(http.StatusOK, map[string]string{"status": "preview_removed"})
+	}
+	// With no approved commit to destroy with, someone has to allow the branch head.
+	status := "queued"
+	if commit == "" {
+		status = "awaiting_approval"
+	}
+
 	// Mark for deletion after destroy.
 	_, _ = h.pool.Exec(ctx, `UPDATE stacks SET delete_after_destroy = true WHERE id = $1`, previewStackID)
 
 	var runID string
 	if err := h.pool.QueryRow(ctx, `
-		INSERT INTO runs (stack_id, status, type, trigger, branch, pr_number, pr_url)
-		VALUES ($1, 'queued', 'destroy'::run_type, 'pull_request'::run_trigger, $2, $3, $4)
+		INSERT INTO runs (stack_id, status, type, trigger, branch, pr_number, pr_url, commit_sha)
+		VALUES ($1, $5::run_status, 'destroy'::run_type, 'pull_request'::run_trigger, $2, $3, $4, $6)
 		RETURNING id
-	`, previewStackID, emptyToNil(event.branch), intToNil(event.prNumber), emptyToNil(event.prURL)).Scan(&runID); err != nil {
+	`, previewStackID, emptyToNil(event.branch), intToNil(event.prNumber), emptyToNil(event.prURL), status, emptyToNil(commit)).Scan(&runID); err != nil {
 		return fmt.Errorf("insert destroy run: %w", err)
 	}
 
 	img := ""
 	if runnerImage != nil {
 		img = *runnerImage
+	}
+	if status != "queued" {
+		return c.JSON(http.StatusCreated, map[string]string{"run_id": runID, "status": status})
 	}
 	apiURL := runnerAPIURL(c)
 	if _, err := h.q.EnqueueRun(ctx, queue.RunJobArgs{
@@ -544,7 +534,7 @@ func (h *Handler) handlePRClose(ctx context.Context, c echo.Context, orgID, stac
 // maybeSpawnPreview creates a preview stack from the source stack's configured
 // template (if pr_preview_enabled) and queues a tracked run on it. Idempotent:
 // if a preview stack already exists for this PR, it just queues a new run.
-func (h *Handler) maybeSpawnPreview(ctx context.Context, orgID, sourceStackID string, event *webhookEvent, apiURL string) error {
+func (h *Handler) maybeSpawnPreview(ctx context.Context, orgID, sourceStackID string, event *webhookEvent, apiURL string, held bool) error {
 	if event.runType != "proposed" || event.prNumber == 0 {
 		return nil
 	}
@@ -610,53 +600,7 @@ func (h *Handler) maybeSpawnPreview(ctx context.Context, orgID, sourceStackID st
 		}
 	}
 
-	// Queue a tracked run on the preview stack.
-	var tool, toolVersion, repoURL, projectRoot string
-	var runnerImage *string
-	if err := h.pool.QueryRow(ctx, `
-		SELECT tool, COALESCE(tool_version,''), repo_url, project_root, runner_image FROM stacks WHERE id = $1
-	`, previewStackID).Scan(&tool, &toolVersion, &repoURL, &projectRoot, &runnerImage); err != nil {
-		return fmt.Errorf("reload preview stack: %w", err)
-	}
-
-	var runID string
-	if err := h.pool.QueryRow(ctx, `
-		INSERT INTO runs (stack_id, status, type, trigger, commit_sha, commit_message, branch, pr_number, pr_url)
-		VALUES ($1, 'queued', 'tracked'::run_type, 'pull_request'::run_trigger, $2, $3, $4, $5, $6)
-		RETURNING id
-	`, previewStackID,
-		emptyToNil(event.commitSHA), emptyToNil(event.commitMessage), emptyToNil(event.branch),
-		intToNil(event.prNumber), emptyToNil(event.prURL),
-	).Scan(&runID); err != nil {
-		return fmt.Errorf("insert preview run: %w", err)
-	}
-
-	img := ""
-	if runnerImage != nil {
-		img = *runnerImage
-	}
-	prVars := []string{
-		fmt.Sprintf("PR_NUMBER=%d", event.prNumber),
-		fmt.Sprintf("PR_BRANCH=%s", event.branch),
-		fmt.Sprintf("PR_URL=%s", event.prURL),
-	}
-	if _, err := h.q.EnqueueRun(ctx, queue.RunJobArgs{
-		RunID:        runID,
-		StackID:      previewStackID,
-		Tool:         tool,
-		ToolVersion:  toolVersion,
-		RunnerImage:  img,
-		RepoURL:      repoURL,
-		RepoBranch:   event.branch,
-		ProjectRoot:  projectRoot,
-		RunType:      "tracked",
-		AutoApply:    true,
-		APIURL:       apiURL,
-		VarOverrides: prVars,
-	}); err != nil {
-		return fmt.Errorf("enqueue preview run: %w", err)
-	}
-	return nil
+	return h.queuePreviewRun(ctx, previewStackID, event, apiURL, held)
 }
 
 // ── Delivery logging ──────────────────────────────────────────────────────────
@@ -746,7 +690,8 @@ type webhookEvent struct {
 	// actor is the webhook sender's login / username. Used by the skip_actors
 	// push policy to filter out automated bots (dependabot, renovate, etc.).
 	// Empty when the forge does not include an actor identifier.
-	actor string
+	actor    string
+	fromFork bool // pull request from another repository
 }
 
 var reTagSemver = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
@@ -926,9 +871,17 @@ type ghPR struct {
 		Number  int    `json:"number"`
 		HTMLURL string `json:"html_url"`
 		Head    struct {
-			Ref string `json:"ref"`
-			SHA string `json:"sha"`
+			Ref  string `json:"ref"`
+			SHA  string `json:"sha"`
+			Repo struct {
+				FullName string `json:"full_name"`
+			} `json:"repo"`
 		} `json:"head"`
+		Base struct {
+			Repo struct {
+				FullName string `json:"full_name"`
+			} `json:"repo"`
+		} `json:"base"`
 		Title string `json:"title"`
 		User  struct {
 			Login string `json:"login"`
@@ -986,6 +939,7 @@ func parseGitHub(event string, body []byte) (*webhookEvent, error) {
 			prNumber:      e.PullRequest.Number,
 			prURL:         e.PullRequest.HTMLURL,
 			actor:         firstNonEmpty(e.PullRequest.User.Login, e.Sender.Login),
+			fromFork:      isFork(e.PullRequest.Head.Repo.FullName, e.PullRequest.Base.Repo.FullName),
 		}, nil
 
 	default:
@@ -1041,11 +995,13 @@ func (e *glPush) collectChanges() []string {
 
 type glMR struct {
 	ObjectAttributes struct {
-		IID          int    `json:"iid"`
-		Action       string `json:"action"`
-		SourceBranch string `json:"source_branch"`
-		URL          string `json:"url"`
-		LastCommit   struct {
+		IID           int    `json:"iid"`
+		Action        string `json:"action"`
+		SourceBranch  string `json:"source_branch"`
+		URL           string `json:"url"`
+		SourceProject int    `json:"source_project_id"`
+		TargetProject int    `json:"target_project_id"`
+		LastCommit    struct {
 			ID      string `json:"id"`
 			Message string `json:"message"`
 		} `json:"last_commit"`
@@ -1110,6 +1066,7 @@ func parseGitLab(event string, body []byte) (*webhookEvent, error) {
 			prNumber:      e.ObjectAttributes.IID,
 			prURL:         e.ObjectAttributes.URL,
 			actor:         e.User.Username,
+			fromFork:      e.ObjectAttributes.SourceProject != e.ObjectAttributes.TargetProject,
 		}, nil
 
 	default:

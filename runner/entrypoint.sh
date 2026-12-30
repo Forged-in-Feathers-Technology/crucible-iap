@@ -937,11 +937,31 @@ fi
 
 trap 'log "run canceled"; exit 143' TERM INT
 
+# A pull request run is approved for one commit. The branch may have moved
+# since, so check out that commit or stop before anything from the repo runs.
+checkout_pinned_commit() {
+    local repo="$1" want="${CRUCIBLE_COMMIT_SHA:-}" head
+    [[ -n "${want}" ]] || return 0
+    [[ "${want}" =~ ^[0-9a-fA-F]{7,64}$ ]] || fail "invalid commit id for this run"
+    want="${want,,}"
+    head="$(git -C "${repo}" rev-parse HEAD)" || fail "cannot read the cloned commit"
+    if [[ "${head}" != "${want}"* ]]; then
+        log "branch has moved; fetching approved commit ${want}"
+        git -C "${repo}" fetch --depth=1 origin "${want}" 2>&1 \
+            || fail "approved commit ${want} is no longer available; push again to start a new run"
+        git -C "${repo}" checkout --quiet --detach FETCH_HEAD || fail "cannot check out commit ${want}"
+        head="$(git -C "${repo}" rev-parse HEAD)" || fail "cannot read the checked out commit"
+        [[ "${head}" == "${want}"* ]] || fail "checked out ${head}, expected ${want}"
+    fi
+    log "pinned to commit ${head}"
+}
+
 # ── Clone repository ──────────────────────────────────────────────────────────
 log "cloning ${CRUCIBLE_REPO_URL} @ ${CRUCIBLE_REPO_BRANCH}"
 git clone --depth=1 --branch "${CRUCIBLE_REPO_BRANCH}" \
     "${CRUCIBLE_REPO_URL}" /workspace/repo 2>&1 \
     || fail "git clone failed — check repo URL, branch name, and VCS integration token"
+checkout_pinned_commit /workspace/repo
 
 WORKDIR="/workspace/repo/${CRUCIBLE_PROJECT_ROOT}"
 [[ -d "${WORKDIR}" ]] || fail "project root '${CRUCIBLE_PROJECT_ROOT}' not found in repository (check stack project root setting)"

@@ -158,6 +158,11 @@ func (h *Handler) Claim(c echo.Context) error {
 	vcsToken, env, sources := h.loadEnv(ctx, orgID, cr.stackID, cr.runID, apiURL)
 	env = append(env, cr.varOverrides...)
 	sources = append(sources, pulumistate.EnvSource{Env: cr.varOverrides})
+	pin, err := runs.PinnedCommitEnv(ctx, h.pool, cr.runID)
+	if err != nil {
+		return fmt.Errorf("load pinned commit: %w", err)
+	}
+	env = append(env, pin...)
 
 	expires := jobExpiry(h.runnerJobTimeout(ctx))
 	managed, err := h.authorizeBackend(ctx, cr.tool, pulumistate.Dispatch{

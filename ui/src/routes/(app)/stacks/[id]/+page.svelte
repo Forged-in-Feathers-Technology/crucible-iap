@@ -57,6 +57,7 @@
 		plan_schedule: '', apply_schedule: '', destroy_schedule: '',
 		pre_plan_hook: '', post_plan_hook: '', pre_apply_hook: '', post_apply_hook: '',
 		max_concurrent_runs: 0,
+		pr_run_mode: 'approval' as 'off' | 'approval' | 'auto',
 		pr_preview_enabled: false,
 		pr_preview_template_id: '',
 		worker_pool_id: '',
@@ -97,7 +98,7 @@
 		{ id: 'webhooks',    label: 'Webhooks' },
 		{ id: 'scheduling',  label: 'Scheduling' },
 		{ id: 'hooks',       label: 'Lifecycle hooks' },
-		{ id: 'pr_previews', label: 'PR previews' },
+		{ id: 'pr_previews', label: 'Pull requests' },
 		{ id: 'budget',      label: 'Budget alerts' }
 	];
 	const editIds = editSections.map((s) => s.id);
@@ -546,6 +547,7 @@
 			pre_apply_hook: stack.pre_apply_hook ?? '',
 			post_apply_hook: stack.post_apply_hook ?? '',
 			max_concurrent_runs: stack.max_concurrent_runs ?? 0,
+			pr_run_mode: stack.pr_run_mode ?? 'approval',
 			pr_preview_enabled: stack.pr_preview_enabled ?? false,
 			pr_preview_template_id: stack.pr_preview_template_id ?? '',
 			worker_pool_id: stack.worker_pool_id ?? '',
@@ -594,6 +596,8 @@
 			// Send tool_version only when changed, so unrelated edits still save on a
 			// stack holding a legacy invalid value (the API validates what we send).
 			if (form.tool_version === (stack?.tool_version ?? '')) delete payload.tool_version;
+			// Changing this needs stack write access, so leave it out of unrelated edits.
+			if (form.pr_run_mode === (stack?.pr_run_mode ?? 'approval')) delete payload.pr_run_mode;
 			stack = await stacks.update(stackID, payload);
 			editing = false;
 		} catch (e) {
@@ -1371,6 +1375,7 @@
 
 	const statusColour: Record<string, string> = {
 		queued: 'text-zinc-400',
+		awaiting_approval: 'text-purple-400',
 		preparing: 'text-teal-400',
 		planning: 'text-teal-400',
 		unconfirmed: 'text-yellow-400',
@@ -1950,6 +1955,15 @@
 			{/if}
 
 			{#if editSection === 'pr_previews'}
+			<div class="space-y-1.5">
+				<label class="field-label" for="edit-pr-run-mode">Pull request runs</label>
+				<select id="edit-pr-run-mode" class="field-input" bind:value={form.pr_run_mode}>
+					<option value="approval">Wait for approval (recommended)</option>
+					<option value="auto">Start automatically</option>
+					<option value="off">Off</option>
+				</select>
+				<p class="text-xs text-zinc-600">A pull request run executes the branch's code with this stack's secrets and cloud identity. Choose automatic only if everyone who can push a branch is trusted with them.</p>
+			</div>
 			<div class="space-y-3 rounded-lg border border-zinc-800 p-4">
 				<div class="flex items-center gap-3">
 					<input id="edit-pr-preview" type="checkbox" class="h-4 w-4 rounded border-zinc-600 bg-zinc-800 text-teal-500"

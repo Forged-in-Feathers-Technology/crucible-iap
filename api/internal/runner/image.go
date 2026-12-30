@@ -29,6 +29,8 @@ const (
 	// ManagedPulumiContract is the first contract that can use Crucible-held
 	// Pulumi state.
 	ManagedPulumiContract = 3
+	// PinnedCommitContract is the first contract that checks out an exact commit.
+	PinnedCommitContract = 4
 
 	// imageRefreshInterval is how long after a successful pull a mutable tag
 	// is trusted before the next run re-checks the registry.
@@ -217,8 +219,8 @@ func (r *Runner) startupRefresh(ctx context.Context, img string) {
 // prepareImage refreshes img per policy and enforces the runner contract. The
 // default image below MinRunnerContract fails the run; a custom per-stack image
 // only gets a warning (the operator chose it). A job using Crucible-held Pulumi
-// state needs ManagedPulumiContract from any image.
-func (r *Runner) prepareImage(ctx context.Context, img string, isDefault, managedPulumi bool, w io.Writer) error {
+// state, or pinned to a commit, needs that contract from any image.
+func (r *Runner) prepareImage(ctx context.Context, img string, isDefault bool, required int, w io.Writer) error {
 	if err := r.refreshImage(ctx, img, w); err != nil {
 		return err
 	}
@@ -226,8 +228,9 @@ func (r *Runner) prepareImage(ctx context.Context, img string, isDefault, manage
 	if err != nil {
 		return fmt.Errorf("inspect image %s: %w", img, err)
 	}
-	if managedPulumi {
-		if msg, old := contractTooOld(img, info, ManagedPulumiContract); old {
+	// What the job itself needs applies to custom images too.
+	if required > 0 {
+		if msg, old := contractTooOld(img, info, required); old {
 			return errors.New(msg)
 		}
 	}
@@ -242,4 +245,17 @@ func (r *Runner) prepareImage(ctx context.Context, img string, isDefault, manage
 		img, RunnerContractLabel, MinRunnerContract)
 	slog.Warn("runner: custom runner image below the runner contract", "image", img, "label", RunnerContractLabel, "min", MinRunnerContract)
 	return nil
+}
+
+// requiredContract is the lowest contract that can run this job correctly.
+func requiredContract(spec JobSpec) int {
+	for _, entry := range spec.ExtraEnv {
+		if strings.HasPrefix(entry, "CRUCIBLE_COMMIT_SHA=") {
+			return PinnedCommitContract
+		}
+	}
+	if spec.ManagedPulumi {
+		return ManagedPulumiContract
+	}
+	return 0
 }

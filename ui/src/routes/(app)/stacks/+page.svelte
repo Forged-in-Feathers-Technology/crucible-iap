@@ -105,6 +105,7 @@
 	const runStatusColour: Record<string, string> = {
 		finished: 'text-green-400',
 		failed: 'text-red-400',
+		awaiting_approval: 'text-purple-400',
 		unconfirmed: 'text-yellow-400',
 		applying: 'text-teal-400',
 		planning: 'text-teal-400',

@@ -13,6 +13,7 @@
 	];
 
 	const statusStep: Record<string, number> = {
+		awaiting_approval: 0,
 		queued: 0,
 		preparing: 1,
 		planning: 1,

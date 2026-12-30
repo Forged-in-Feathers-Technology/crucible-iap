@@ -44,7 +44,7 @@ func runApprovalExpiry(ctx context.Context, pool *pgxpool.Pool) {
 		WITH expired AS (
 			UPDATE runs
 			SET status = 'discarded', finished_at = now()
-			WHERE status IN ('unconfirmed', 'pending_approval')
+			WHERE status IN ('awaiting_approval', 'unconfirmed', 'pending_approval')
 			  AND queued_at < now() - ($1 || ' hours')::interval
 			RETURNING id, stack_id
 		)

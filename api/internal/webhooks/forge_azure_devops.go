@@ -31,7 +31,8 @@ type adoPR struct {
 	LastMergeSourceCommit struct {
 		CommitID string `json:"commitId"`
 	} `json:"lastMergeSourceCommit"`
-	Links struct {
+	ForkSource *struct{} `json:"forkSource"` // set only for pull requests from a fork
+	Links      struct {
 		Web struct {
 			Href string `json:"href"`
 		} `json:"web"`
@@ -86,6 +87,7 @@ func parseAzureDevOps(body []byte) (*webhookEvent, error) {
 			commitMessage: res.Title,
 			prNumber:      res.PullRequestID,
 			prURL:         res.Links.Web.Href,
+			fromFork:      res.ForkSource != nil,
 		}, nil
 
 	case "git.pullrequest.merged", "git.pullrequest.declined":

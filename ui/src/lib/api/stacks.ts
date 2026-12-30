@@ -93,6 +93,7 @@ export interface Stack {
 	pre_apply_hook?: string;
 	post_apply_hook?: string;
 	max_concurrent_runs?: number;
+	pr_run_mode?: 'off' | 'approval' | 'auto';
 	pr_preview_enabled: boolean;
 	pr_preview_template_id?: string;
 	is_preview: boolean;

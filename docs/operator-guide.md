@@ -568,6 +568,25 @@ Azure DevOps sends an `Authorization: Basic <base64>` header for authentication 
 
 ---
 
+## Pull request runs
+
+A plan is not read-only: code on a branch can execute commands during it, for example through an `external` data source. A pull request run therefore has the same reach as an apply, to the stack's secrets, repository token and cloud identity.
+
+Each stack has a **Pull request runs** setting under **Edit → Pull requests**:
+
+| Setting | Behaviour |
+| --- | --- |
+| Wait for approval (default) | The run is held as `awaiting_approval` until someone with write access to the stack approves it, from the run page or with `crucible runs approve <run-id>`. |
+| Start automatically | The run starts when the webhook arrives. Choose this only if everyone who can push a branch is trusted with the stack's credentials. |
+| Off | Pull request events start nothing. |
+
+- An approval covers one commit. The runner checks out exactly that commit, even if the branch has moved, and a new push replaces the held run with a new one.
+- Pull requests from forks are ignored.
+- Redelivering a stored pull request event follows the same setting.
+- PR preview environments follow the source stack's setting. Approving a preview run needs write access to the source stack too, and webhooks sent to a preview stack itself are ignored. A preview that never ran is removed when the pull request closes; otherwise it is destroyed using the last commit that ran.
+- Held runs expire with the same timeout as other runs waiting for approval. No commit status or notification is sent while a run is held.
+- A run pinned to a commit needs a runner image with contract 4 or later, including per-stack images. Upgrade external agents too: an older agent does not enforce the pin.
+
 ## ChatOps approvals
 
 Crucible embeds signed approval links in every run notification. Clicking **Confirm**, **Discard**, or **Approve destroy** in a Slack, Teams, or Discord message performs the action immediately — no bot token or app installation required.
@@ -777,7 +796,7 @@ Crucible holds the state of a Pulumi stack unless you give it a backend of your 
 - **External backend:** set `PULUMI_BACKEND_URL`, plus the credentials it needs, as stack env vars or in a variable set. A stack env var wins over a variable set.
 - **Passphrase:** `PULUMI_CONFIG_PASSPHRASE` is required either way, as a secret env var. Keep it stable: state written with one passphrase cannot be read with another, and Crucible cannot recover it.
 
-Managed runs need a runner image with contract 3 or later, including pinned `RUNNER_DEFAULT_IMAGE` values, per-stack images and external agents. An older image fails the run instead of falling back to local state.
+Pull request runs need a runner image with contract 4 or later (see [Pull request runs](#pull-request-runs)). Managed runs need a runner image with contract 3 or later, including pinned `RUNNER_DEFAULT_IMAGE` values, per-stack images and external agents. An older image fails the run instead of falling back to local state.
 
 The stack's **State** tab shows the current checkpoint and anything waiting for a decision.
 

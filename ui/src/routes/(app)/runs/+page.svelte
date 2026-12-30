@@ -154,6 +154,7 @@
 		queued: 'text-zinc-400',
 		preparing: 'text-teal-400',
 		planning: 'text-teal-400',
+		awaiting_approval: 'text-purple-400',
 		unconfirmed: 'text-yellow-400',
 		pending_approval: 'text-purple-400',
 		confirmed: 'text-teal-400',
@@ -173,6 +174,7 @@
 				<select bind:value={filterStatus} onchange={applyFilters} class="field-input py-1.5">
 					<option value="">Any status</option>
 					<option value="queued">Queued</option>
+					<option value="awaiting_approval">Awaiting PR approval</option>
 					<option value="planning">Planning</option>
 					<option value="pending_approval">Pending approval</option>
 					<option value="unconfirmed">Needs confirmation</option>

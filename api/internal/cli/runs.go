@@ -145,7 +145,7 @@ func newRunsTriggerCmd(urlFlag, tokenFlag *string, jsonFlag, quietFlag *bool) *c
 func newRunsApproveCmd(urlFlag, tokenFlag *string) *cobra.Command {
 	return &cobra.Command{
 		Use:   "approve <run-id>",
-		Short: "Approve a run in pending_approval state",
+		Short: "Approve a run waiting in awaiting_approval or pending_approval state",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return simplePost(urlFlag, tokenFlag, "/runs/"+args[0]+"/approve", "approved")

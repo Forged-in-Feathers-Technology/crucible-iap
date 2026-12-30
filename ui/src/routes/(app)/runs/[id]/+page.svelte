@@ -161,6 +161,13 @@
 		}
 	}
 
+	// A released run starts producing logs, so follow them from here.
+	async function approvePR() {
+		const myToken = liveToken;
+		await approve();
+		startSSE(runID, () => myToken.cancelled);
+	}
+
 	async function confirm() {
 		acting = 'confirm';
 		const myToken = liveToken;
@@ -293,6 +300,7 @@
 
 	const statusColour: Record<string, string> = {
 		queued: 'bg-zinc-800 text-zinc-300',
+		awaiting_approval: 'bg-purple-900 text-purple-300',
 		preparing: 'bg-teal-900 text-teal-300',
 		planning: 'bg-teal-900 text-teal-300',
 		unconfirmed: 'bg-yellow-900 text-yellow-300',
@@ -312,6 +320,14 @@
 	<div class="p-6 text-red-400 text-sm">{error ?? 'Run not found'}</div>
 {:else}
 <div class="flex flex-col h-full">
+
+	<!-- Held pull request run banner -->
+	{#if run.status === 'awaiting_approval'}
+		<div class="flex-shrink-0 bg-purple-950 border-b border-purple-900 px-6 py-3 flex items-center gap-3">
+			<span class="text-purple-300 text-sm font-medium">Waiting for approval.</span>
+			<span class="text-purple-400 text-xs">Nothing has run yet. Approving runs the code at commit <span class="font-mono">{run.commit_sha?.slice(0, 12) ?? 'at the head of the branch'}</span> with this stack's secrets and cloud identity, so review it first.</span>
+		</div>
+	{/if}
 
 	<!-- Pending approval banner -->
 	{#if run.status === 'pending_approval'}
@@ -430,6 +446,16 @@
 				<button onclick={deleteRun}
 					class="border border-red-900 hover:border-red-700 text-red-400 text-sm px-3 py-1.5 rounded-lg transition-colors">
 					Delete
+				</button>
+			{/if}
+			{#if run.status === 'awaiting_approval' && run.my_stack_role !== 'viewer'}
+				<button onclick={approvePR} disabled={acting !== null}
+					class="bg-purple-700 hover:bg-purple-600 disabled:opacity-50 text-white text-sm px-3 py-1.5 rounded-lg transition-colors font-medium">
+					{acting === 'approve' ? 'Approving…' : 'Approve and run'}
+				</button>
+				<button onclick={discard} disabled={acting !== null}
+					class="border border-zinc-700 hover:border-zinc-500 text-zinc-300 text-sm px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50">
+					{acting === 'discard' ? 'Discarding…' : 'Discard'}
 				</button>
 			{/if}
 			{#if run.status === 'pending_approval' && run.my_stack_role !== 'viewer'}

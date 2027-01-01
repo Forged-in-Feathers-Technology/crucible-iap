@@ -97,7 +97,7 @@ func (e *Engine) NetworkList(context.Context, network.ListOptions) ([]network.Su
 	return nil, nil
 }
 func (e *Engine) ImageInspect(context.Context, string, ...client.ImageInspectOption) (image.InspectResponse, error) {
-	return image.InspectResponse{Config: &dockerspec.DockerOCIImageConfig{ImageConfig: ocispec.ImageConfig{Labels: map[string]string{"io.crucible.runner-contract": "3"}}}}, nil
+	return image.InspectResponse{Config: &dockerspec.DockerOCIImageConfig{ImageConfig: ocispec.ImageConfig{Labels: map[string]string{"io.crucible.runner-contract": "5"}}}}, nil
 }
 func (e *Engine) ImagePull(context.Context, string, image.PullOptions) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(nil)), nil

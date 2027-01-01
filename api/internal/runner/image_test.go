@@ -473,3 +473,16 @@ func TestRequiredContract_PinnedCommit(t *testing.T) {
 		t.Fatalf("plain run requires %d, want 0", got)
 	}
 }
+
+func TestRequiredContract_ToolsThatNeedACommitRecorded(t *testing.T) {
+	for _, tool := range []string{"terragrunt", "ansible", "pulumi"} {
+		if got := requiredContract(JobSpec{Tool: tool}); got != ReviewedApplyContract {
+			t.Errorf("%s requires %d, want %d", tool, got, ReviewedApplyContract)
+		}
+	}
+	for _, tool := range []string{"terragrunt", "ansible", "pulumi"} {
+		if got := ExecutionRunType(tool, "apply", "destroy"); got != "apply-destroy" {
+			t.Errorf("confirmed %s destroy runs as %q", tool, got)
+		}
+	}
+}

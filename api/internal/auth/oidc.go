@@ -541,6 +541,7 @@ func RunnerAuthMiddleware(secretKey string) echo.MiddlewareFunc {
 
 			c.Set("runID", claims["run_id"])
 			c.Set("stackID", claims["stack_id"])
+			c.Set("phase", claims["phase"])
 			return next(c)
 		}
 	}

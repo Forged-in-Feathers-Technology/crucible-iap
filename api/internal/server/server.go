@@ -641,6 +641,7 @@ func (s *Server) registerAgentRoutes(
 	internal.Use(auth.RunnerAuthMiddleware(s.cfg.SecretKey))
 	internal.GET("/runs/:id/status", runHandler.RunStatus)
 	internal.POST("/runs/:id/status", runHandler.ReportStatus)
+	internal.POST("/runs/:id/commit", runHandler.RecordCommit)
 	internal.POST("/runs/:id/plan", runHandler.UploadPlan)
 	internal.POST("/runs/:id/plan-json", runHandler.UploadPlanJSON)
 	internal.GET("/runs/:id/plan", runHandler.DownloadPlanInternal)

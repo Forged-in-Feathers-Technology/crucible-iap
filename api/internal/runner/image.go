@@ -31,6 +31,9 @@ const (
 	ManagedPulumiContract = 3
 	// PinnedCommitContract is the first contract that checks out an exact commit.
 	PinnedCommitContract = 4
+	// ReviewedApplyContract is the first contract in which Terragrunt, Ansible
+	// and Pulumi record the planned commit, and destroys wait for confirmation.
+	ReviewedApplyContract = 5
 
 	// imageRefreshInterval is how long after a successful pull a mutable tag
 	// is trusted before the next run re-checks the registry.
@@ -249,6 +252,10 @@ func (r *Runner) prepareImage(ctx context.Context, img string, isDefault bool, r
 
 // requiredContract is the lowest contract that can run this job correctly.
 func requiredContract(spec JobSpec) int {
+	switch spec.Tool {
+	case "terragrunt", "ansible", "pulumi":
+		return ReviewedApplyContract
+	}
 	for _, entry := range spec.ExtraEnv {
 		if strings.HasPrefix(entry, "CRUCIBLE_COMMIT_SHA=") {
 			return PinnedCommitContract

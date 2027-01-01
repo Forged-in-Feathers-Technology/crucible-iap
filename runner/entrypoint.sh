@@ -644,6 +644,15 @@ run_terragrunt() {
 
     case "${CRUCIBLE_RUN_TYPE}" in
         destroy)
+            log "running terragrunt run-all plan -destroy"
+            report_status "planning"
+            run_hook "pre_plan" "${CRUCIBLE_HOOK_PRE_PLAN:-}"
+            ${tg} run-all plan -destroy --terragrunt-non-interactive
+            run_hook "post_plan" "${CRUCIBLE_HOOK_POST_PLAN:-}"
+            log "plan complete — awaiting confirmation before destroy"
+            ;;
+
+        apply-destroy)
             log "running terragrunt run-all destroy"
             report_status "applying"
             run_hook "pre_apply" "${CRUCIBLE_HOOK_PRE_APPLY:-}"
@@ -739,6 +748,15 @@ run_ansible() {
                 -o /workspace/ansible_check.txt \
                 || log "warn: could not retrieve check artifact (non-fatal)"
             ansible-playbook "${playbook}" "${inv_args[@]}"
+            ;;
+
+        apply-destroy)
+            local teardown="${CRUCIBLE_ANSIBLE_DESTROY_PLAYBOOK:-}"
+            [[ -n "${teardown}" ]] \
+                || fail "destroy runs require CRUCIBLE_ANSIBLE_DESTROY_PLAYBOOK"
+            log "applying teardown playbook: ${teardown}"
+            report_status "applying"
+            ansible-playbook "${teardown}" "${inv_args[@]}"
             ;;
 
         destroy)
@@ -962,6 +980,28 @@ git clone --depth=1 --branch "${CRUCIBLE_REPO_BRANCH}" \
     "${CRUCIBLE_REPO_URL}" /workspace/repo 2>&1 \
     || fail "git clone failed — check repo URL, branch name, and VCS integration token"
 checkout_pinned_commit /workspace/repo
+
+# Report what is being planned before anything from the repository runs, so the
+# apply can check out the same commit.
+record_planned_commit() {
+    local repo="$1" head code
+    [[ "${CRUCIBLE_RUN_TYPE}" != apply* ]] || return 0
+    head="$(git -C "${repo}" rev-parse HEAD)" || fail "cannot read the cloned commit"
+    code="$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+        "${CRUCIBLE_API_URL}/api/v1/internal/runs/${CRUCIBLE_RUN_ID}/commit" \
+        "${API_HEADERS[@]}" -d "{\"sha\":\"${head}\"}")" || code=000
+    case "${code}" in
+        204) log "planning commit ${head}" ;;
+        # A server older than this runner image has no such endpoint.
+        404)
+            # Such a server also answers a confirmed Terragrunt destroy with an apply.
+            [[ "${CRUCIBLE_TOOL}" != terragrunt || "${CRUCIBLE_RUN_TYPE}" != destroy ]] \
+                || fail "Terragrunt destroy needs a newer Crucible server than this; upgrade the server"
+            log "warn: server cannot record the planned commit" ;;
+        *)   fail "cannot record the planned commit (HTTP ${code})" ;;
+    esac
+}
+record_planned_commit /workspace/repo
 
 WORKDIR="/workspace/repo/${CRUCIBLE_PROJECT_ROOT}"
 [[ -d "${WORKDIR}" ]] || fail "project root '${CRUCIBLE_PROJECT_ROOT}' not found in repository (check stack project root setting)"

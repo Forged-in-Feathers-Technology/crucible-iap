@@ -198,9 +198,11 @@ func logline(w io.Writer, format string, args ...any) {
 	fmt.Fprintf(w, "[crucible] "+format+"\n", args...)
 }
 
-// ExecutionRunType distinguishes confirmed Pulumi destroys from updates.
+// ExecutionRunType distinguishes confirmed destroys from updates for the tools
+// that do not apply a saved plan.
 func ExecutionRunType(tool, phase, originalType string) string {
-	if tool == "pulumi" && phase == "apply" && originalType == "destroy" {
+	replans := tool == "pulumi" || tool == "terragrunt" || tool == "ansible"
+	if replans && phase == "apply" && originalType == "destroy" {
 		return "apply-destroy"
 	}
 	return phase

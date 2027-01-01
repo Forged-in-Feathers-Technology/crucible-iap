@@ -54,7 +54,8 @@ func (f poolFixture) exec(sql string, args ...any) {
 func (f poolFixture) queue(status string) string {
 	f.t.Helper()
 	run := testutil.InsertRun(f.t, f.db, f.stack, status, "tracked")
-	f.exec(`UPDATE runs SET worker_pool_id = $1, var_overrides = '{PULUMI_BACKEND_URL=s3://elsewhere}' WHERE id = $2`,
+	f.exec(`UPDATE runs SET worker_pool_id = $1, var_overrides = '{PULUMI_BACKEND_URL=s3://elsewhere}',
+		planned_commit = repeat('a', 40) WHERE id = $2`,
 		f.workerID, run)
 	return run
 }

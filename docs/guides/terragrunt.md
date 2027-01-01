@@ -12,7 +12,7 @@ The example uses the `random` provider so no cloud credentials are required. The
 | --- | --- | --- |
 | Plan phase | `tofu plan` | `terragrunt run-all plan` |
 | Apply phase | `tofu apply` | `terragrunt run-all apply` |
-| Destroy | `tofu plan -destroy` → `tofu apply` | `terragrunt run-all destroy` |
+| Destroy | `tofu plan -destroy` → `tofu apply` | `terragrunt run-all plan -destroy` → `terragrunt run-all destroy` |
 | State | Crucible HTTP backend (injected via override file) | Crucible HTTP backend (injected via `TF_HTTP_*` env vars) |
 | Change summary | structured plan JSON | aggregated across all modules |
 

@@ -34,7 +34,7 @@ func TestConfirmedPulumiDestroyClaim(t *testing.T) {
 
 	runID := testutil.InsertRun(t, db, stackID, "confirmed", "destroy")
 	if _, err := db.Exec(ctx, `UPDATE runs SET worker_pool_id = $1, approved_at = now(), pulumi_dispatch_mode = 'managed',
-		  pulumi_dispatch_epoch = 0, pulumi_custom_stack_name = false WHERE id = $2`, poolID, runID); err != nil {
+		  pulumi_dispatch_epoch = 0, pulumi_custom_stack_name = false, planned_commit = repeat('a', 40) WHERE id = $2`, poolID, runID); err != nil {
 		t.Fatal(err)
 	}
 

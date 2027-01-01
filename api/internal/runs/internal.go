@@ -88,6 +88,9 @@ func (h *Handler) ReportCost(c echo.Context) error {
 	if tokenRunID != id {
 		return echo.NewHTTPError(http.StatusForbidden, "token not valid for this run")
 	}
+	if err := h.requirePlanPhase(c, id); err != nil {
+		return err
+	}
 
 	var req struct {
 		MonthlyCostAdd    float64 `json:"monthly_cost_add"`
@@ -118,6 +121,9 @@ func (h *Handler) ReportCostResources(c echo.Context) error {
 	tokenRunID, _ := c.Get("runID").(string)
 	if tokenRunID != id {
 		return echo.NewHTTPError(http.StatusForbidden, "token not valid for this run")
+	}
+	if err := h.requirePlanPhase(c, id); err != nil {
+		return err
 	}
 
 	var req struct {
@@ -178,6 +184,9 @@ func (h *Handler) ReportPlanSummary(c echo.Context) error {
 	tokenRunID, _ := c.Get("runID").(string)
 	if tokenRunID != id {
 		return echo.NewHTTPError(http.StatusForbidden, "token not valid for this run")
+	}
+	if err := h.requirePlanPhase(c, id); err != nil {
+		return err
 	}
 
 	var req struct {
@@ -381,6 +390,9 @@ func (h *Handler) UploadPlan(c echo.Context) error {
 	if tokenRunID != id {
 		return echo.NewHTTPError(http.StatusForbidden, "token not valid for this run")
 	}
+	if err := h.requirePlanPhase(c, id); err != nil {
+		return err
+	}
 
 	body, err := io.ReadAll(io.LimitReader(c.Request().Body, 512*1024*1024)) // 512 MB cap
 	if err != nil {
@@ -409,6 +421,9 @@ func (h *Handler) UploadPlanJSON(c echo.Context) error {
 	tokenRunID, _ := c.Get("runID").(string)
 	if tokenRunID != id {
 		return echo.NewHTTPError(http.StatusForbidden, "token not valid for this run")
+	}
+	if err := h.requirePlanPhase(c, id); err != nil {
+		return err
 	}
 
 	body, err := io.ReadAll(io.LimitReader(c.Request().Body, 64*1024*1024)) // 64 MB cap

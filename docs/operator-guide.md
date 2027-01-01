@@ -587,6 +587,15 @@ Each stack has a **Pull request runs** setting under **Edit → Pull requests**:
 - Held runs expire with the same timeout as other runs waiting for approval. No commit status or notification is sent while a run is held.
 - A run pinned to a commit needs a runner image with contract 4 or later, including per-stack images. Upgrade external agents too: an older agent does not enforce the pin.
 
+## What a confirmation applies
+
+- The runner records the commit it plans before anything from the repository runs, and the apply checks out that commit, even if the branch has moved since. To apply newer code, start a new run.
+- OpenTofu and Terraform apply the saved plan. Terragrunt, Ansible and Pulumi work out their changes again at apply time from the same commit, so changes made to the infrastructure since the preview can still alter what happens.
+- The pin covers this repository. Module, role or package references that point at a moving branch or version in another repository are resolved again at apply time; pin those too.
+- A destroy is previewed and waits for confirmation for every tool, including scheduled and TTL destroys. Terragrunt previews with `run-all plan -destroy`; Ansible runs `CRUCIBLE_ANSIBLE_DESTROY_PLAYBOOK` in check mode, then runs that playbook once confirmed.
+- Plan files, plan summaries and cost estimates are accepted only while a run is planning.
+- Terragrunt, Ansible and Pulumi runs need a runner image with contract 5 or later, including per-stack images. Upgrade external agents too.
+
 ## ChatOps approvals
 
 Crucible embeds signed approval links in every run notification. Clicking **Confirm**, **Discard**, or **Approve destroy** in a Slack, Teams, or Discord message performs the action immediately — no bot token or app installation required.
@@ -796,7 +805,7 @@ Crucible holds the state of a Pulumi stack unless you give it a backend of your 
 - **External backend:** set `PULUMI_BACKEND_URL`, plus the credentials it needs, as stack env vars or in a variable set. A stack env var wins over a variable set.
 - **Passphrase:** `PULUMI_CONFIG_PASSPHRASE` is required either way, as a secret env var. Keep it stable: state written with one passphrase cannot be read with another, and Crucible cannot recover it.
 
-Pull request runs need a runner image with contract 4 or later (see [Pull request runs](#pull-request-runs)). Managed runs need a runner image with contract 3 or later, including pinned `RUNNER_DEFAULT_IMAGE` values, per-stack images and external agents. An older image fails the run instead of falling back to local state.
+Terragrunt, Ansible and Pulumi runs need contract 5 or later (see [What a confirmation applies](#what-a-confirmation-applies)). Pull request runs need a runner image with contract 4 or later (see [Pull request runs](#pull-request-runs)). Managed runs need a runner image with contract 3 or later, including pinned `RUNNER_DEFAULT_IMAGE` values, per-stack images and external agents. An older image fails the run instead of falling back to local state.
 
 The stack's **State** tab shows the current checkpoint and anything waiting for a decision.
 

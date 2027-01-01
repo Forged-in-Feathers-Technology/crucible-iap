@@ -2,38 +2,14 @@
 package runs
 
 import (
-	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
 	"github.com/ponack/crucible-iap/internal/access"
 	"github.com/ponack/crucible-iap/internal/audit"
 	"github.com/ponack/crucible-iap/internal/queue"
 )
-
-// CommitEnvKey tells the runner which commit it must check out.
-const CommitEnvKey = "CRUCIBLE_COMMIT_SHA"
-
-// PinnedCommitEnv returns the environment entry that pins a pull request run to
-// the commit it was created for, so a later push cannot change what was
-// approved. Other runs return nothing.
-func PinnedCommitEnv(ctx context.Context, pool *pgxpool.Pool, runID string) ([]string, error) {
-	var sha string
-	err := pool.QueryRow(ctx, `
-		SELECT COALESCE(commit_sha,'') FROM runs WHERE id = $1 AND trigger = 'pull_request'
-	`, runID).Scan(&sha)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && sha == "") {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return []string{CommitEnvKey + "=" + sha}, nil
-}
 
 type heldRun struct {
 	job          queue.RunJobArgs

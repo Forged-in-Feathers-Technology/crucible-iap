@@ -95,7 +95,7 @@ func runServe() {
 		slog.Error("failed to initialise vault", "err", err)
 		os.Exit(1)
 	}
-	n := notify.New(pool, v, cfg.BaseURL, cfg.SecretKey)
+	n := notify.New(pool, v, cfg.BaseURL)
 	// Wire the GitHub App installation-token minter so PR comments and commit
 	// status calls on App-auth stacks use short-lived tokens instead of PATs.
 	n.SetTokenMinter(githubapp.NewService(pool, v))
@@ -171,7 +171,7 @@ func runWorker() {
 		slog.Error("failed to initialise vault", "err", err)
 		os.Exit(1)
 	}
-	n := notify.New(pool, v, cfg.BaseURL, cfg.SecretKey)
+	n := notify.New(pool, v, cfg.BaseURL)
 	// The worker sends PR comments and commit statuses, so it needs the same
 	// installation-token minter as the API process.
 	n.SetTokenMinter(githubapp.NewService(pool, v))

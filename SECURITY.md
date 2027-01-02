@@ -15,8 +15,8 @@ Include as much detail as possible: steps to reproduce, affected versions, poten
 
 | Version | Supported |
 | ------- | --------- |
-| 0.10.8 and later (including `main`) | Yes |
-| 0.10.7 and earlier | No, upgrade to 0.10.8 |
+| 0.10.9 and later (including `main`) | Yes |
+| 0.10.8 and earlier | No, upgrade to 0.10.9 |
 
 Crucible IAP is in active development. Security fixes are applied to the `main` branch and released promptly.
 

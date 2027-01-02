@@ -38,6 +38,12 @@ export function safeNext(raw: string | null | undefined, fallback = '/stacks'): 
 	return url.pathname + url.search + url.hash;
 }
 
+// signInPath is the login page address that returns to path after sign-in.
+export function signInPath(path: string | null | undefined): string {
+	const next = safeNext(path, '/');
+	return next === '/' ? '/login' : `/login?next=${encodeURIComponent(next)}`;
+}
+
 // isHardNavigation: /grafana is served by the proxy, not SvelteKit, so it needs a full page load.
 export function isHardNavigation(path: string): boolean {
 	return /^\/grafana(?:$|[/?#])/.test(path);

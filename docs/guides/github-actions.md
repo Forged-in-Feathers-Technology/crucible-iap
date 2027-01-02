@@ -305,4 +305,4 @@ That's expected if you self-host on a private network. Two options:
 - [cli.md](cli.md) — the underlying CLI that the workflow snippets emulate.
 - [blueprints.md](blueprints.md) — pair with PR-preview cleanup for full ephemeral env lifecycle.
 - [stack-templates.md](stack-templates.md) — create stack templates that Actions can clone.
-- [operator-guide.md#chatops-approvals](../operator-guide.md#chatops-approvals) — once a run needs human approval, ChatOps lets approvers confirm without leaving Slack/Teams.
+- [operator-guide.md#chatops-approvals](../operator-guide.md#chatops-approvals) — once a run needs human approval, notifications in Slack/Teams link approvers straight to the run.

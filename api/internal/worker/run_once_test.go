@@ -51,7 +51,7 @@ func newRunHarness(t *testing.T, exit int64) *runHarness {
 	stack := testutil.InsertStack(t, pool, org)
 	cfg := &config.Config{SecretKey: "test-secret", RunnerDefaultImage: "test@sha256:fixture", RunnerNetwork: "test", RunnerJobTimeoutMinutes: 1, RunnerMemoryLimit: "1g", RunnerCPULimit: "1", RunnerMaxConcurrent: 2}
 	v := vault.New("test-secret")
-	n := notify.New(pool, v, "http://localhost", "test-secret")
+	n := notify.New(pool, v, "http://localhost")
 	q, err := queue.New(pool)
 	if err != nil {
 		t.Fatal(err)

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { signInPath } from '$lib/safe-next';
 	import '../app.css';
 	import Toasts from '$lib/components/Toasts.svelte';
 	import KeyboardShortcuts from '$lib/components/KeyboardShortcuts.svelte';
@@ -72,9 +73,14 @@
 		mounted = true;
 	});
 
+	// A visitor without a session returns to the page they asked for after sign-in
+	// (notification links open a run). Signing out goes to the plain login page.
+	let hadSession = false;
+
 	$effect(() => {
+		if (auth.isAuthenticated) hadSession = true;
 		if (mounted && !isAuthRoute && !auth.isAuthenticated) {
-			goto('/login', { replaceState: true });
+			goto(signInPath(hadSession ? null : page.url.pathname + page.url.search), { replaceState: true });
 		}
 		if (mounted && !isAuthRoute && auth.isAuthenticated && !auth.orgRole) {
 			org.me().then((r) => auth.setOrgRole(r.role as OrgRole)).catch((e) => console.error('org.me', e));

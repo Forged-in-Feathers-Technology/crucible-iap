@@ -104,7 +104,7 @@ func terminalFinalizer(t *testing.T) (*Finalizer, *pgxpool.Pool, string, string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := notify.New(pool, vault.New("test"), "http://localhost", "test")
+	n := notify.New(pool, vault.New("test"), "http://localhost")
 	return NewFinalizer(pool, q, n, policy.NewEngine()), pool, org, stack
 }
 func TestFinalizer_TerminalRunsNeverMove(t *testing.T) {

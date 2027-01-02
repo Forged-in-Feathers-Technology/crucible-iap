@@ -23,7 +23,7 @@ func TestSystemSettings_InstanceAdminOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := notify.New(pool, nil, "http://localhost", scopeSecret)
+	n := notify.New(pool, nil, "http://localhost")
 	s := New(&config.Config{SecretKey: scopeSecret, BaseURL: "http://localhost"}, pool, nil, q, nil, n, nil)
 	orgAdmin, operator := scopeFixture(t, pool), scopeFixture(t, pool)
 	for _, o := range []scopeOrg{orgAdmin, operator} {

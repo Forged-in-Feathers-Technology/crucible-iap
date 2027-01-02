@@ -23,7 +23,7 @@ Choose the asset for your platform.
 Download the binary and its checksums in a fresh directory. Set `ASSET` to the filename for your platform.
 
 ```bash
-VERSION=v0.10.8
+VERSION=v0.10.9
 ASSET=crucible_linux_amd64
 BASE="https://github.com/Forged-in-Feathers-Technology/crucible-iap/releases/download/$VERSION"
 curl -fLO "$BASE/$ASSET" && curl -fLO "$BASE/checksums.txt"
@@ -217,7 +217,7 @@ A simple bot pattern: post a message with the run ID, accept a slash command, th
 crucible runs confirm <run-id-from-slash-command>
 ```
 
-For full ChatOps (HMAC-signed links, no token needed), see [`operator-guide.md#chatops-approvals`](../operator-guide.md#chatops-approvals).
+To send people to the run page instead, with no token to manage, see [`operator-guide.md#chatops-approvals`](../operator-guide.md#chatops-approvals).
 
 ---
 

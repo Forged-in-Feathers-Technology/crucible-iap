@@ -49,7 +49,7 @@ Not for trying it out. Yes for most production scenarios. Specifically:
 | VCS webhooks from cloud-hosted GitHub / GitLab / Bitbucket | **Yes (publicly reachable)** | The VCS POSTs to Crucible from the internet; the URL must resolve and connect from there |
 | OIDC SSO via Okta, Auth0, GitHub, etc. | **Usually yes** | Most IdPs require HTTPS with a trusted cert for the redirect URL |
 | Cloud OIDC workload identity federation (AWS / GCP / Azure) | **Yes** | AWS / GCP / Azure fetch the JWKS from `<CRUCIBLE_BASE_URL>/.well-known/jwks.json` — the URL must be publicly reachable |
-| ChatOps approvals from Slack / Teams / Discord | **Yes** | Approval links in the notification must be clickable from inside the chat client |
+| Opening runs from Slack / Teams / Discord notifications | **No** | The link only needs to resolve from the device you click it on, so a VPN or private hostname works |
 
 A subdomain like `crucible.example.com` is the typical setup. Set `CRUCIBLE_BASE_URL` to that hostname and `CADDY_ACME_EMAIL` to your email — Caddy will provision a Let's Encrypt cert on first start.
 
@@ -598,24 +598,22 @@ Each stack has a **Pull request runs** setting under **Edit → Pull requests**:
 
 ## ChatOps approvals
 
-Crucible embeds signed approval links in every run notification. Clicking **Confirm**, **Discard**, or **Approve destroy** in a Slack, Teams, or Discord message performs the action immediately — no bot token or app installation required.
+Plan notifications link to the run. Open it, sign in if asked, and confirm, approve or discard there. No Slack app or bot token is needed.
 
 ### How it works
 
-Links point to `GET /api/v1/runs/:id/chatops/:action?token=<token>`.
+- A notification for a run that is waiting says what it is waiting for and links to `<CRUCIBLE_BASE_URL>/runs/<id>`. If you are not signed in, you return to the run after signing in.
+- The run page applies the same rules as the rest of Crucible: your role on the stack and any configured approval chain. Receiving a notification grants nothing.
+- Releases up to v0.10.8 put links in messages that acted as soon as they were opened. Those links now open the run page and change nothing.
 
-The token is `<expiry_unix>.<HMAC-SHA256(runID:action:expiry, CRUCIBLE_SECRET_KEY)>`. Tokens are valid for **24 hours** and are single-use per action. If a run is already confirmed when the link is clicked, the endpoint returns a clear status message rather than an error.
-
-Valid actions: `confirm`, `discard`, `approve_destroy`, `cancel`.
-
-The endpoint is public (no session cookie required) because the HMAC provides equivalent authentication scoped to the specific run and action.
+Scripts can approve or confirm with an API token; see [the CLI guide](guides/cli.md).
 
 ### Setup
 
 1. **Org-wide default:** Settings → General → **Default Slack webhook** — all stacks with no per-stack webhook inherit this.
 2. **Per-stack:** Stack detail → **Settings** → **Notification webhook** — overrides the org default for that stack.
 
-Both fields accept any standard incoming webhook URL (Slack, Teams, Discord). Crucible posts a JSON payload; the approval links are included in the notification body automatically. No additional configuration is needed.
+Both fields accept any standard incoming webhook URL (Slack, Teams, Discord). The link to the run is included in the notification automatically. No additional configuration is needed.
 
 ---
 

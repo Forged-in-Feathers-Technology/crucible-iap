@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { isHardNavigation, safeNext } from './safe-next';
+import { isHardNavigation, safeNext, signInPath } from './safe-next';
 
 describe('safeNext', () => {
 	const refused: Array<[string, string | null | undefined]> = [
@@ -51,5 +51,17 @@ describe('isHardNavigation', () => {
 		for (const p of ['/grafanax', '/stacks', '/monitoring']) {
 			expect(isHardNavigation(p)).toBe(false);
 		}
+	});
+});
+
+describe('signInPath', () => {
+	it('keeps the page that was asked for', () => {
+		expect(signInPath('/runs/abc')).toBe('/login?next=%2Fruns%2Fabc');
+	});
+
+	it('is plain for the root page or an unsafe target', () => {
+		expect(signInPath('/')).toBe('/login');
+		expect(signInPath('//evil.example')).toBe('/login');
+		expect(signInPath(null)).toBe('/login');
 	});
 });

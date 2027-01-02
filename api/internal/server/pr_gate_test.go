@@ -42,7 +42,7 @@ func newPRFix(t *testing.T) prFix {
 	}
 	cfg := &config.Config{SecretKey: scopeSecret, BaseURL: "http://localhost"}
 	f := prFix{scopeOrg: scopeFixture(t, pool), pool: pool,
-		s: New(cfg, pool, nil, q, nil, notify.New(pool, nil, cfg.BaseURL, ""), nil)}
+		s: New(cfg, pool, nil, q, nil, notify.New(pool, nil, cfg.BaseURL), nil)}
 	f.exec(t, `UPDATE stacks SET webhook_secret = $2 WHERE id = $1`, f.stack, hookSecret)
 	t.Cleanup(func() {
 		_, _ = pool.Exec(context.Background(), `DELETE FROM stacks WHERE org_id = $1`, f.org)

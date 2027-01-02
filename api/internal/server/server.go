@@ -266,8 +266,8 @@ func (s *Server) registerPublicRoutes(
 	// GitHub App install callback — public; auth via signed state in query string.
 	e.GET("/api/v1/github-app/install/callback", githubAppHandler.InstallCallback)
 
-	// ChatOps action links — public; auth via HMAC-signed token in query string.
-	e.GET("/api/v1/runs/:id/chatops/:action", runHandler.ChatOpsAction)
+	// Action links from older notifications — public; they only open the run page.
+	e.GET("/api/v1/runs/:id/chatops/:action", runHandler.ActionLink)
 
 	// Terraform state backend (HTTP Basic auth per stack token)
 	tfState := e.Group("/api/v1/state/:stackID")

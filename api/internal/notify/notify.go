@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/ponack/crucible-iap/internal/chatops"
 	"github.com/ponack/crucible-iap/internal/outgoing"
 	"github.com/ponack/crucible-iap/internal/settings"
 	"github.com/ponack/crucible-iap/internal/vault"
@@ -35,21 +34,19 @@ type InstallationTokenMinter interface {
 
 // Notifier fires outbound notifications at run lifecycle events.
 type Notifier struct {
-	pool      *pgxpool.Pool
-	vault     *vault.Vault
-	baseURL   string
-	secretKey string
-	client    *http.Client
-	minter    InstallationTokenMinter
+	pool    *pgxpool.Pool
+	vault   *vault.Vault
+	baseURL string
+	client  *http.Client
+	minter  InstallationTokenMinter
 }
 
-func New(pool *pgxpool.Pool, v *vault.Vault, baseURL, secretKey string) *Notifier {
+func New(pool *pgxpool.Pool, v *vault.Vault, baseURL string) *Notifier {
 	return &Notifier{
-		pool:      pool,
-		vault:     v,
-		baseURL:   strings.TrimRight(baseURL, "/"),
-		secretKey: secretKey,
-		client:    &http.Client{Timeout: 10 * time.Second},
+		pool:    pool,
+		vault:   v,
+		baseURL: strings.TrimRight(baseURL, "/"),
+		client:  &http.Client{Timeout: 10 * time.Second},
 	}
 }
 
@@ -62,37 +59,37 @@ func (n *Notifier) SetTokenMinter(m InstallationTokenMinter) {
 
 // runData is everything the notifier needs, loaded in one query.
 type runData struct {
-	id              string
-	stackID         string
-	status          string
-	runType         string
-	trigger         string
-	commitSHA       string
-	prNumber        *int
-	planAdd         *int
-	planChange      *int
-	planDestroy     *int
-	stackName       string
-	repoURL         string
-	vcsProvider     string
-	vcsBaseURL      string
-	vcsUsername     string
-	vcsTokenEnc     []byte
-	slackWebhookEnc []byte
-	gotifyURL       string
-	gotifyTokenEnc  []byte
-	ntfyURL         string
-	ntfyTokenEnc    []byte
-	notifyEmail        string
-	notifyEvents       []string
-	discordWebhookEnc  []byte
-	teamsWebhookEnc    []byte
+	id                string
+	stackID           string
+	status            string
+	runType           string
+	trigger           string
+	commitSHA         string
+	prNumber          *int
+	planAdd           *int
+	planChange        *int
+	planDestroy       *int
+	stackName         string
+	repoURL           string
+	vcsProvider       string
+	vcsBaseURL        string
+	vcsUsername       string
+	vcsTokenEnc       []byte
+	slackWebhookEnc   []byte
+	gotifyURL         string
+	gotifyTokenEnc    []byte
+	ntfyURL           string
+	ntfyTokenEnc      []byte
+	notifyEmail       string
+	notifyEvents      []string
+	discordWebhookEnc []byte
+	teamsWebhookEnc   []byte
 	// org-level plain-text fallbacks (set by applyOrgDefaults when stack fields empty)
-	orgGotifyToken   string
-	orgNtfyToken     string
-	orgSlackWebhook  string
+	orgGotifyToken    string
+	orgNtfyToken      string
+	orgSlackWebhook   string
 	orgDiscordWebhook string
-	orgTeamsWebhook  string
+	orgTeamsWebhook   string
 	// GitHub App installation_id for stacks that opt into App auth. When set,
 	// PR comments and commit status calls mint installation tokens instead of
 	// decrypting vcsTokenEnc.
@@ -259,10 +256,16 @@ func (n *Notifier) runURL(runID string) string {
 	return n.baseURL + "/runs/" + runID
 }
 
-// actionURL returns a signed ChatOps action URL for the given run and action.
-func (n *Notifier) actionURL(runID, action string) string {
-	token := chatops.GenerateToken(runID, action, []byte(n.secretKey))
-	return n.baseURL + "/api/v1/runs/" + runID + "/chatops/" + action + "?token=" + url.QueryEscape(token)
+// reviewHint says what the run page is needed for. Messages never carry a link
+// that acts by itself: the run page applies sign-in, stack roles and approval chains.
+func reviewHint(status string) string {
+	switch status {
+	case "unconfirmed":
+		return "Open the run to confirm or discard it."
+	case "pending_approval":
+		return "Open the run to approve or discard it."
+	}
+	return ""
 }
 
 // ── Public lifecycle hooks ────────────────────────────────────────────────────
@@ -1236,12 +1239,8 @@ func (n *Notifier) planSlackMessage(d *runData) string {
 	add, change, destroy := derefInt(d.planAdd), derefInt(d.planChange), derefInt(d.planDestroy)
 	msg := fmt.Sprintf("*%s* — plan ready (+%d ~%d -%d) <%s|View run>",
 		d.stackName, add, change, destroy, n.runURL(d.id))
-	if d.status == "unconfirmed" {
-		msg += fmt.Sprintf("  <%s|✅ Confirm & apply>  <%s|🗑 Discard>",
-			n.actionURL(d.id, "confirm"), n.actionURL(d.id, "discard"))
-	} else if d.status == "pending_approval" {
-		msg += fmt.Sprintf("  <%s|✅ Approve>  <%s|🗑 Discard>",
-			n.actionURL(d.id, "approve"), n.actionURL(d.id, "discard"))
+	if hint := reviewHint(d.status); hint != "" {
+		msg += "\n" + hint
 	}
 	return msg
 }
@@ -1257,10 +1256,8 @@ func (n *Notifier) runSlackMessage(d *runData, success bool) string {
 func (n *Notifier) planGotifyMessage(d *runData) string {
 	add, change, destroy := derefInt(d.planAdd), derefInt(d.planChange), derefInt(d.planDestroy)
 	msg := fmt.Sprintf("to add: %d, to change: %d, to destroy: %d\n%s", add, change, destroy, n.runURL(d.id))
-	if d.status == "unconfirmed" {
-		msg += fmt.Sprintf("\nConfirm & apply: %s\nDiscard: %s", n.actionURL(d.id, "confirm"), n.actionURL(d.id, "discard"))
-	} else if d.status == "pending_approval" {
-		msg += fmt.Sprintf("\nApprove: %s\nDiscard: %s", n.actionURL(d.id, "approve"), n.actionURL(d.id, "discard"))
+	if hint := reviewHint(d.status); hint != "" {
+		msg += "\n" + hint
 	}
 	return msg
 }
@@ -1306,10 +1303,8 @@ func (n *Notifier) ntfyPost(ctx context.Context, topicURL, token, title, message
 func (n *Notifier) planNtfyMessage(d *runData) string {
 	add, change, destroy := derefInt(d.planAdd), derefInt(d.planChange), derefInt(d.planDestroy)
 	msg := fmt.Sprintf("to add: %d, to change: %d, to destroy: %d\n%s", add, change, destroy, n.runURL(d.id))
-	if d.status == "unconfirmed" {
-		msg += fmt.Sprintf("\nConfirm & apply: %s\nDiscard: %s", n.actionURL(d.id, "confirm"), n.actionURL(d.id, "discard"))
-	} else if d.status == "pending_approval" {
-		msg += fmt.Sprintf("\nApprove: %s\nDiscard: %s", n.actionURL(d.id, "approve"), n.actionURL(d.id, "discard"))
+	if hint := reviewHint(d.status); hint != "" {
+		msg += "\n" + hint
 	}
 	return msg
 }
@@ -1447,10 +1442,8 @@ func (n *Notifier) planEmailBody(d *runData) string {
 	add, change, destroy := derefInt(d.planAdd), derefInt(d.planChange), derefInt(d.planDestroy)
 	body := fmt.Sprintf("Stack: %s\nPlan: +%d ~%d -%d\n\nView run: %s",
 		d.stackName, add, change, destroy, n.runURL(d.id))
-	if d.status == "unconfirmed" {
-		body += fmt.Sprintf("\n\nConfirm & apply: %s\nDiscard: %s", n.actionURL(d.id, "confirm"), n.actionURL(d.id, "discard"))
-	} else if d.status == "pending_approval" {
-		body += fmt.Sprintf("\n\nApprove: %s\nDiscard: %s", n.actionURL(d.id, "approve"), n.actionURL(d.id, "discard"))
+	if hint := reviewHint(d.status); hint != "" {
+		body += "\n\n" + hint
 	}
 	return body
 }

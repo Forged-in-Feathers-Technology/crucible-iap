@@ -299,7 +299,7 @@ If something goes wrong during the walkthrough, check **[Troubleshooting](troubl
 | Goal | Where to go |
 | --- | --- |
 | Trigger and approve runs from the terminal | [guides/cli.md](guides/cli.md) |
-| Approve runs from Slack / Teams / Discord | [operator-guide.md#chatops-approvals](operator-guide.md#chatops-approvals) |
+| Get approval requests in Slack / Teams / Discord | [operator-guide.md#chatops-approvals](operator-guide.md#chatops-approvals) |
 | Reuse env vars across stacks | Settings → Variable Sets |
 | Enable Terraform cost estimates | Settings → Integrations → Infracost API key |
 | Connect Bitbucket or Azure DevOps | [operator-guide.md#vcs-integrations](operator-guide.md#vcs-integrations) |

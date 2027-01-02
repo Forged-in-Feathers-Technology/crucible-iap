@@ -57,7 +57,7 @@ Quick reference for terms used throughout Crucible IAP and its tool ecosystem. I
 
 **Continuous validation** — Periodic policy evaluation against the *live state* of a stack, on a schedule. Detects drift from your compliance baseline without waiting for the next push.
 
-**ChatOps approval** — Slack/Teams/Discord notification with HMAC-signed buttons that confirm, discard, or approve a run directly from the chat message. No bot token required.
+**ChatOps approval** — A Slack/Teams/Discord (or Gotify, ntfy, email) notification that links to a waiting run. You sign in and confirm, approve or discard it there. No bot token required.
 
 **SIEM streaming** — Real-time forwarding of audit events to Splunk, Datadog, Elasticsearch, GCP SecOps/Chronicle, Wazuh, Graylog, or a generic webhook.
 
